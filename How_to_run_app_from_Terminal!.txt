@@ -44,19 +44,34 @@ python -m ephemeraldaddy.gui.app
 run_ephemeraldaddy_windows.cmd
 
 #==================================================================
-# MAC USERS: Setting up & running for the first time in Terminal
+# MAC USERS: Double-click launcher (recommended)
 -----------------------------------
-cd ~/Documents/ephemeraldaddy #or wherever you put your ephemeraldaddy download - this needs to get you to the parent folder (yes, there is a nested child folder called 'ephemeraldaddy' - you want the parent!)
-rm -rf venv
-python3 -m venv venv
-source venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python -m ephemeraldaddy.gui.app or python -m ephemeraldaddy.gui.bootstrap
+Keep EphemeralDaddy.app inside the repository root (next to requirements.txt).
+Double-click it in Finder. You can make a Finder alias or add it to the Dock;
+do not move the .app itself outside the source folder.
 
+The launcher reuses venv or .venv, creates one with Python 3.11+ if necessary,
+installs requirements on the first run or when requirements.txt changes, and
+starts the existing GUI bootstrapper without a Terminal window.
+Python 3.11 from python.org or Homebrew is recommended for a new environment.
+First-time setup can need an internet connection. Startup logs are in .logs/
+(use Command-Shift-. in Finder to reveal hidden files).
+To force a dependency check, delete .ephemeraldaddy-requirements inside the
+selected virtual environment; do not delete the environment or your database.
+The launcher uses the existing ~/.ephemeraldaddy application data directory.
 
-# MAC USERS: Then, later, just use:
+This is a local source launcher, not a signed/notarized standalone Mac release.
+If a downloaded ZIP loses executable permissions, restore them once:
+chmod +x EphemeralDaddy.app/Contents/MacOS/EphemeralDaddy
+Finder does not load shell startup files; custom environment variables in
+.zshrc may need separate configuration. For those workflows, use Terminal.
+
+# MAC USERS: Manual Terminal fallback
 -----------------------------------
 cd ~/Documents/ephemeraldaddy
+# Only create a venv if you do not have one already:
+python3 -m venv venv
+# For an existing venv, run these as needed:
 source venv/bin/activate
-python -m ephemeraldaddy.gui.app or python -m ephemeraldaddy.gui.bootstrap
+python -m pip install -r requirements.txt
+python -m ephemeraldaddy.gui.bootstrap

@@ -1,0 +1,87 @@
+#!/bin/bash
+# Finder launches with a minimal PATH and an arbitrary working directory.
+set -e
+set -o pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+ROOT="$(cd -- "$(dirname -- "$0")/../../.." && pwd -P)"
+LOG=""
+show_error() {
+    /usr/bin/osascript - "$1" <<'APPLESCRIPT' >/dev/null 2>&1 || true
+on run argv
+    display alert "EphemeralDaddy could not start" message (item 1 of argv) as critical
+end run
+APPLESCRIPT
+}
+on_exit() {
+    local status="$1"
+    if [ "$status" -ne 0 ]; then
+        show_error "Startup failed (exit $status). See the startup log: ${LOG:-$ROOT/.logs}. If Python is missing, install Python 3.11 or another compatible Python from python.org."
+    fi
+}
+trap 'on_exit $?' EXIT
+cd "$ROOT"
+mkdir -p .logs
+LOG="$(mktemp "$ROOT/.logs/startup-$(date +%Y%m%d-%H%M%S)-XXXXXX")"
+exec >>"$LOG" 2>&1
+export PYTHONUNBUFFERED=1
+export EPHEMERALDADDY_STARTUP_LOG="$LOG"
+unset PYTHONHOME PYTHONPATH
+echo "[EphemeralDaddy] Starting from $ROOT"
+
+# Never delete a user's existing environment. Prefer the conventional venv.
+usable_venv() {
+    [ -x "$1/bin/python" ] &&
+        "$1/bin/python" -c 'import sys; assert sys.version_info >= (3, 11) and sys.prefix != sys.base_prefix' >/dev/null 2>&1 &&
+        "$1/bin/python" -m pip --version >/dev/null 2>&1
+}
+VENV=""
+for candidate in "$ROOT/venv" "$ROOT/.venv"; do
+    if usable_venv "$candidate"; then
+        VENV="$candidate"
+        break
+    fi
+done
+if [ -z "$VENV" ]; then
+    # A broken or non-Mac venv is left untouched; use the other name if free.
+    for candidate in "$ROOT/venv" "$ROOT/.venv"; do
+        if [ ! -e "$candidate" ] && [ ! -L "$candidate" ]; then
+            VENV="$candidate"
+            break
+        fi
+    done
+    if [ -z "$VENV" ]; then
+        echo "Both venv and .venv exist but neither is usable. Rename the broken environment(s) and retry."
+        exit 1
+    fi
+    BASE_PYTHON=""
+    for candidate in python3.11 python3.12 python3.13 python3.14 python3; do
+        if command -v "$candidate" >/dev/null 2>&1 &&
+            "$candidate" -c 'import sys, venv, ensurepip; assert sys.version_info >= (3, 11)' >/dev/null 2>&1; then
+            BASE_PYTHON="$(command -v "$candidate")"
+            break
+        fi
+    done
+    if [ -z "$BASE_PYTHON" ]; then
+        echo "No usable Python 3.11+ with venv/ensurepip found. Install Python from python.org or Homebrew."
+        exit 1
+    fi
+    echo "Creating $VENV using $BASE_PYTHON"
+    "$BASE_PYTHON" -m venv "$VENV"
+fi
+PYTHON="$VENV/bin/python"
+export VIRTUAL_ENV="$VENV"
+export PATH="$VENV/bin:$PATH"
+
+# A successful install is recorded per environment and requirements hash.
+# Do not upgrade packages or access pip on routine launches.
+STAMP="$VENV/.ephemeraldaddy-requirements"
+SIGNATURE="$(/usr/bin/shasum -a 256 requirements.txt | /usr/bin/awk '{print $1}'):$("$PYTHON" -c 'import sys; print(sys.version)')"
+if [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$SIGNATURE" ]; then
+    /usr/bin/osascript -e 'display notification "Preparing Python dependencies; first launch may take longer." with title "EphemeralDaddy"' >/dev/null 2>&1 || true
+    echo "Checking/installing requirements in $VENV"
+    "$PYTHON" -m pip install --disable-pip-version-check -r requirements.txt
+    printf '%s\n' "$SIGNATURE" > "$STAMP"
+fi
+
+echo "Launching with $PYTHON"
+"$PYTHON" -m ephemeraldaddy.gui.bootstrap "$@"
