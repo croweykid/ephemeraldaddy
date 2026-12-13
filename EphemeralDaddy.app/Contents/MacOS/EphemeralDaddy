@@ -108,12 +108,14 @@ done
 # Search actual python.org frameworks and Homebrew installations, not Apple's
 # /usr/bin/python3 developer-tools stub. Prefer 3.11 for existing Swiss wheels.
 find_python() {
-    local version candidate
+    local version candidate from_path
     for version in 3.11 3.12 3.13 3.14 3.15; do
+        from_path="$(command -v "python$version" || true)"
         for candidate in "/Library/Frameworks/Python.framework/Versions/$version/bin/python$version" \
             "$HOME/Library/Frameworks/Python.framework/Versions/$version/bin/python$version" \
             "/opt/homebrew/bin/python$version" "/usr/local/bin/python$version" \
-            "/opt/homebrew/opt/python@$version/bin/python$version" "/usr/local/opt/python@$version/bin/python$version"; do
+            "/opt/homebrew/opt/python@$version/bin/python$version" "/usr/local/opt/python@$version/bin/python$version" "$from_path"; do
+            [ "$candidate" != "/usr/bin/python3" ] || continue
             if [ -x "$candidate" ] && "$candidate" -c 'import sys, venv, ensurepip; assert sys.version_info >= (3, 11)' >/dev/null 2>&1; then
                 printf '%s\n' "$candidate"
                 return 0
@@ -138,7 +140,7 @@ if [ -z "$VENV" ]; then
     while ! BASE_PYTHON="$(find_python)"; do
         answer="$(dialog "EphemeralDaddy needs Python 3.11 or newer, but a compatible installation was not found.
 
-Click Download Python to open the official Mac downloads page. Choose a macOS installer for a supported Python version, open the downloaded .pkg file, and follow the installer. Then return here and click Check Again.
+Click Download Python to open the official Mac downloads page. Choose a macOS installer for Python 3.13 or 3.14 (not a preview release), open the downloaded .pkg file, and follow the installer. Then return here and click Check Again.
 
 No Terminal commands are required." "Quit" "Check Again" "Download Python")"
         case "$answer" in
