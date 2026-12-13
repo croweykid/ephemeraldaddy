@@ -25,7 +25,7 @@ def test_bundle_metadata_and_shell_syntax():
 @pytest.fixture
 def mock_launch(tmp_path):
     bash = shutil.which("bash")
-    if not bash or not shutil.which("shasum"):
+    if os.name != "posix" or not bash or not Path("/usr/bin/shasum").exists():
         pytest.skip("Bash and shasum are required")
     root = tmp_path / "Ephemeral Daddy checkout"
     root.mkdir()
@@ -62,12 +62,12 @@ esac
     '-m pip')
         if [ "$3" = "install" ]; then
             printf 'install\\n' >> "$EVENTS"
-            [ "\${FAIL_INSTALL:-0}" = 0 ] || exit 1
+            [ "$FAIL_INSTALL" = 0 ] || exit 1
         fi
         ;;
     '-m ephemeraldaddy.gui.bootstrap') printf 'launch\\n' >> "$EVENTS" ;;
 esac
-""".replace("\\\${", "\${"))
+""")
     launcher = root / "EphemeralDaddy.app/Contents/MacOS/EphemeralDaddy"
     source = LAUNCHER.read_text(encoding="utf-8")
     # Replace Mac-only programs and Python discovery with test fixtures; the
