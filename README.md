@@ -87,14 +87,24 @@ If you're a Windows user, you're in luck (at least in this regard)...
 Click the newest "Release" in the righthand Release panel on Ephemeral Daddy's Github page, and download that bad boy. Extract. Click the Setup EXE. You'll go through a proper installer. It'll be installed, visible in your Add/Remove programs, and you can uninstall it if you hate it. That's the easiest way.
 If you're on Mac or Linux, I'm sorry, I haven't finsihed that build yet. 1) I've just been shamefully lazy about the Linux build. Will try to knock that out sometime in 5/2026. 2) Mac requires an annual Developer account subscription at this time to sign the app so the avg Mac user will know how to install it without it getting shot down as an untrusted 'probable virus' app, and I haven't yet forked over the ransom money to Apple to get the app properly signed. Would rather do it all at once, for a bunch of apps, in the same year, and so far this is the only one that's at the official release stage. Hoping to complete an official signed .DMG Mac build sometime in 2026, but it's my first time trying, and my knowledge of the process remains theoretical at this juncture...
 
-## macOS double-click source launcher
+## macOS: first-time setup without Terminal
 
-If you have the repository on your Mac, double-click `EphemeralDaddy.app`
-in its root folder. It reuses (or creates) a local virtual environment,
-checks dependencies only when needed, and starts the GUI without Terminal.
-Keep the bundle beside `requirements.txt`; use an alias or Dock shortcut
-instead of moving it. See [launch instructions](How_to_run_app_from_Terminal!.txt)
-for troubleshooting. This is not a standalone signed macOS release.
+1. Download the repository ZIP and extract the entire folder to Documents.
+2. Double-click `EphemeralDaddy.app` inside the extracted folder.
+3. If Python is missing, the launcher opens the official Mac Python downloads
+   page. Install a compatible Python using its graphical .pkg installer,
+   then return to the launcher and click **Check Again**.
+4. Click **Set Up & Launch** if prompted. Keep an internet connection available
+   during first setup. EphemeralDaddy opens when setup succeeds.
+
+If macOS blocks the unsigned launcher, review [Apple's guidance](https://support.apple.com/en-us/102445)
+and use System Settings > Privacy & Security > Open Anyway only if you trust
+this download. Do not disable Gatekeeper globally.
+Keep the app beside `requirements.txt`; create a Finder alias or Dock shortcut
+instead of moving it. If macOS cannot locate the extracted source, the launcher
+asks you to choose its folder. See [launch instructions](How_to_run_app_from_Terminal!.txt)
+for troubleshooting. No Terminal is needed for the normal setup.
+This is a source launcher, not a standalone signed macOS release.
 
 ## How to Run Repository Download in Terminal (rather than using an official Windows .EXE release with Installer)
 Even though I'm working on EXE & DMG builds for Windows & MacOS, right now. You can run the Python version of this app from Terminal, in the mean time: 
