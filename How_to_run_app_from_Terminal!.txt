@@ -44,19 +44,45 @@ python -m ephemeraldaddy.gui.app
 run_ephemeraldaddy_windows.cmd
 
 #==================================================================
-# MAC USERS: Setting up & running for the first time in Terminal
+# MAC USERS: First-time double-click setup (recommended)
 -----------------------------------
-cd ~/Documents/ephemeraldaddy #or wherever you put your ephemeraldaddy download - this needs to get you to the parent folder (yes, there is a nested child folder called 'ephemeraldaddy' - you want the parent!)
-rm -rf venv
-python3 -m venv venv
-source venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python -m ephemeraldaddy.gui.app or python -m ephemeraldaddy.gui.bootstrap
+1. Download and extract the full repository ZIP into Documents or another
+   writable folder. Keep EphemeralDaddy.app next to requirements.txt.
+2. Double-click EphemeralDaddy.app. If macOS blocks an unsigned download, see
+   https://support.apple.com/en-us/102445 and use Privacy & Security > Open
+   Anyway only if you trust this download. Do not disable Gatekeeper.
+3. If Python is not installed, click Download Python, use the official macOS
+   .pkg installer, then return to setup and click Check Again. The launcher
+   detects python.org and Homebrew installations without Terminal.
+   Python 3.11 is preferred if already available (pyswisseph has a prebuilt
+   universal2 wheel for it); other Python versions may require build tools.
+4. Click Set Up & Launch. Packages are downloaded into a local virtual
+   environment; first setup may take several minutes. A status dialog is shown
+   while setup runs. If installation fails, Show Log reveals the diagnostic
+   log, and Install Build Tools may open Apple's installer if needed.
+5. On subsequent launches, the app normally opens directly without setup.
 
+The launcher never deletes an existing venv. It can also use .venv or
+.venv-macos. A failed requirements installation is retried next time.
+To force a dependency check, delete .ephemeraldaddy-requirements inside the
+selected environment. Logs are under .logs/ (Command-Shift-. reveals hidden
+files). Chart data stays in the existing ~/.ephemeraldaddy directory.
+If the app cannot locate the extracted source, select its folder when asked.
+Use a Finder alias or Dock shortcut rather than moving the bundle.
+Finder does not load shell startup files; custom environment variables in
+.zshrc may need separate configuration. For those workflows use Terminal.
 
-# MAC USERS: Then, later, just use:
+This is a source launcher, not a notarized standalone Mac release. A working
+Python installation and compatible dependencies are still required. If your
+ZIP extraction tool loses executable permissions, obtain a fresh archive
+using Finder's built-in extraction, or ask for help restoring the permissions.
+
+# MAC USERS: Manual Terminal fallback
 -----------------------------------
 cd ~/Documents/ephemeraldaddy
+# Only create a venv if you do not have one already:
+python3 -m venv venv
+# For an existing venv, run these as needed:
 source venv/bin/activate
-python -m ephemeraldaddy.gui.app or python -m ephemeraldaddy.gui.bootstrap
+python -m pip install -r requirements.txt
+python -m ephemeraldaddy.gui.bootstrap

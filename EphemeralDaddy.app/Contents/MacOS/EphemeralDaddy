@@ -1,0 +1,213 @@
+#!/bin/bash
+# Finder has a minimal PATH and may translocate downloaded app bundles.
+set -e
+set -o pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+unset PYTHONHOME PYTHONPATH
+LOG=""
+PROGRESS_PID=""
+STAGE="startup"
+
+# Dialogs work before Python or Qt is installed. Arguments are passed as data.
+dialog() {
+    /usr/bin/osascript - "$@" <<'APPLESCRIPT'
+on run argv
+    set msg to item 1 of argv
+    set choices to items 2 thru -1 of argv
+    try
+        activate
+        set resultDialog to display dialog msg with title "EphemeralDaddy Setup" buttons choices default button (last item of choices) with icon note
+        return button returned of resultDialog
+    on error number -128
+        return "Quit"
+    end try
+end run
+APPLESCRIPT
+}
+stop_progress() {
+    if [ -n "$PROGRESS_PID" ]; then
+        kill "$PROGRESS_PID" 2>/dev/null || true
+        wait "$PROGRESS_PID" 2>/dev/null || true
+        PROGRESS_PID=""
+    fi
+}
+on_exit() {
+    local status="$1"
+    stop_progress
+    if [ "$status" -eq 0 ]; then return; fi
+    local msg="EphemeralDaddy could not complete $STAGE. You can try opening the app again. Your existing chart database has not been removed."
+    if [ -n "$LOG" ]; then
+        msg="$msg
+
+A diagnostic log is available at:
+$LOG"
+    fi
+    local answer=""
+    if [ "$STAGE" = "dependency installation" ] && ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
+        answer="$(dialog "$msg
+
+Some Python packages may need Apple's Command Line Tools. You can install them using Apple's graphical installer, then open EphemeralDaddy again." "Close" "Show Log" "Install Build Tools" || true)"
+    elif [ -n "$LOG" ]; then
+        answer="$(dialog "$msg" "Close" "Show Log" || true)"
+    else
+        answer="$(dialog "$msg" "Close" || true)"
+    fi
+    case "$answer" in
+        "Show Log") /usr/bin/open -R "$LOG" || true ;;
+        "Install Build Tools") /usr/bin/xcode-select --install || true ;;
+    esac
+}
+trap 'on_exit $?' EXIT
+
+valid_root() {
+    [ -f "$1/requirements.txt" ] && [ -f "$1/ephemeraldaddy/gui/bootstrap.py" ]
+}
+ROOT="$(cd -- "$(dirname -- "$0")/../../.." && pwd -P)"
+while ! valid_root "$ROOT"; do
+    # App Translocation or an app moved outside the downloaded repository.
+    ROOT="$(/usr/bin/osascript <<'APPLESCRIPT'
+try
+    activate
+    set selectedFolder to choose folder with prompt "Locate the extracted EphemeralDaddy folder (the folder containing requirements.txt and EphemeralDaddy.app)."
+    return POSIX path of selectedFolder
+on error number -128
+    return ""
+end try
+APPLESCRIPT
+)" || exit 0
+    [ -n "$ROOT" ] || exit 0
+    if ! valid_root "$ROOT"; then
+        answer="$(dialog "That folder does not contain the EphemeralDaddy source files. Select the entire extracted download, not the .app itself." "Quit" "Choose Again")"
+        [ "$answer" = "Choose Again" ] || exit 0
+    fi
+done
+ROOT="$(cd "$ROOT" && pwd -P)"
+cd "$ROOT"
+STAGE="log initialization"
+mkdir -p .logs
+LOG="$(mktemp "$ROOT/.logs/startup-$(date +%Y%m%d-%H%M%S)-XXXXXX")"
+exec >>"$LOG" 2>&1
+export PYTHONUNBUFFERED=1
+export EPHEMERALDADDY_STARTUP_LOG="$LOG"
+echo "[EphemeralDaddy] Starting from $ROOT"
+
+# Prefer a usable existing environment; do not delete or replace one.
+usable_venv() {
+    [ -x "$1/bin/python" ] &&
+        "$1/bin/python" -c 'import sys; assert sys.version_info >= (3, 11) and sys.prefix != sys.base_prefix' >/dev/null 2>&1 &&
+        "$1/bin/python" -m pip --version >/dev/null 2>&1
+}
+VENV=""
+for candidate in "$ROOT/venv" "$ROOT/.venv" "$ROOT/.venv-macos"; do
+    if usable_venv "$candidate"; then
+        VENV="$candidate"
+        break
+    fi
+done
+
+# Search actual python.org frameworks and Homebrew installations, not Apple's
+# /usr/bin/python3 developer-tools stub. Prefer 3.11 for existing Swiss wheels.
+find_python() {
+    local version candidate from_path
+    for version in 3.11 3.12 3.13 3.14 3.15; do
+        from_path="$(command -v "python$version" || true)"
+        for candidate in "/Library/Frameworks/Python.framework/Versions/$version/bin/python$version" \
+            "$HOME/Library/Frameworks/Python.framework/Versions/$version/bin/python$version" \
+            "/opt/homebrew/bin/python$version" "/usr/local/bin/python$version" \
+            "/opt/homebrew/opt/python@$version/bin/python$version" "/usr/local/opt/python@$version/bin/python$version" "$from_path"; do
+            [ "$candidate" != "/usr/bin/python3" ] || continue
+            if [ -x "$candidate" ] && "$candidate" -c 'import sys, venv, ensurepip; assert sys.version_info >= (3, 11)' >/dev/null 2>&1; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+CREATE_ENV=0
+if [ -z "$VENV" ]; then
+    for candidate in "$ROOT/venv" "$ROOT/.venv" "$ROOT/.venv-macos"; do
+        if [ ! -e "$candidate" ] && [ ! -L "$candidate" ]; then
+            VENV="$candidate"
+            break
+        fi
+    done
+    if [ -z "$VENV" ]; then
+        dialog "All three local Python environment folders exist but none can be used. Move or rename an unusable environment folder (venv, .venv or .venv-macos) in Finder and try again. Your chart data is stored separately." "Close" >/dev/null
+        exit 0
+    fi
+    STAGE="Python detection"
+    while ! BASE_PYTHON="$(find_python)"; do
+        answer="$(dialog "EphemeralDaddy needs Python 3.11 or newer, but a compatible installation was not found.
+
+Click Download Python to open the official Mac downloads page. Choose a macOS installer for Python 3.13 or 3.14 (not a preview release), open the downloaded .pkg file, and follow the installer. Then return here and click Check Again.
+
+No Terminal commands are required." "Quit" "Check Again" "Download Python")"
+        case "$answer" in
+            "Download Python") /usr/bin/open "https://www.python.org/downloads/macos/" ;;
+            "Check Again") ;;
+            *) exit 0 ;;
+        esac
+    done
+    CREATE_ENV=1
+fi
+
+# Compare the requirements signature before showing any setup dialog.
+signature() {
+    /usr/bin/shasum -a 256 requirements.txt | /usr/bin/awk '{print $1}'
+}
+REQUIREMENTS_HASH="$(signature)"
+PYTHON="$VENV/bin/python"
+STAMP="$VENV/.ephemeraldaddy-requirements"
+NEEDS_INSTALL=1
+if [ "$CREATE_ENV" -eq 0 ]; then
+    SIGNATURE="$REQUIREMENTS_HASH:$("$PYTHON" -c 'import sys; print(sys.version)')"
+    if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$SIGNATURE" ]; then
+        NEEDS_INSTALL=0
+    fi
+fi
+
+if [ "$NEEDS_INSTALL" -eq 1 ]; then
+    STAGE="setup approval"
+    answer="$(dialog "EphemeralDaddy needs to prepare its Python packages before it can open.
+
+Setup can download several packages and may take a few minutes. An internet connection is recommended. Packages are installed only in this local environment, not system-wide.
+
+Your charts and settings will remain intact. After setup, the app opens automatically." "Quit" "Set Up & Launch")"
+    [ "$answer" = "Set Up & Launch" ] || exit 0
+
+    # Keep a modeless-to-the-launcher status dialog visible while setup runs.
+    # The user can hide it or reveal the diagnostic log; neither cancels setup.
+    /usr/bin/osascript - "$LOG" <<'APPLESCRIPT' &
+on run argv
+    try
+        activate
+        set reply to display dialog "Preparing EphemeralDaddy. Please keep this launcher running; the main application will open automatically when setup finishes." with title "EphemeralDaddy Setup" buttons {"Hide", "Show Setup Log"} default button "Hide" giving up after 3600
+        if button returned of reply is "Show Setup Log" then
+            do shell script "/usr/bin/open -R " & quoted form of (item 1 of argv)
+        end if
+    end try
+end run
+APPLESCRIPT
+    PROGRESS_PID=$!
+    if [ "$CREATE_ENV" -eq 1 ]; then
+        STAGE="virtual environment creation"
+        echo "Creating $VENV using $BASE_PYTHON"
+        "$BASE_PYTHON" -m venv "$VENV"
+    fi
+    export VIRTUAL_ENV="$VENV"
+    export PATH="$VENV/bin:$PATH"
+    STAGE="dependency installation"
+    echo "Checking/installing requirements in $VENV"
+    "$PYTHON" -m pip install --disable-pip-version-check --no-input --prefer-binary -r requirements.txt
+    "$PYTHON" -m pip check
+    SIGNATURE="$REQUIREMENTS_HASH:$("$PYTHON" -c 'import sys; print(sys.version)')"
+    printf '%s\n' "$SIGNATURE" > "$STAMP"
+    stop_progress
+fi
+
+export VIRTUAL_ENV="$VENV"
+export PATH="$VENV/bin:$PATH"
+STAGE="application startup"
+echo "Launching with $PYTHON"
+"$PYTHON" -m ephemeraldaddy.gui.bootstrap "$@"
