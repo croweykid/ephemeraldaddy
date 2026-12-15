@@ -1,16 +1,14 @@
 Option Explicit
 ' EphemeralDaddy source launcher for Windows 10/11.
 ' Runs under Windows Script Host, before Python or Qt is installed.
-Dim sh, fs, root, logPath, env, lockPath, ownsLock, progress, isProgress
+Dim sh, fs, root, logPath, env, lockPath, ownsLock, progress
 Set sh = CreateObject("WScript.Shell")
 Set fs = CreateObject("Scripting.FileSystemObject")
 Set env = sh.Environment("Process")
 ownsLock = False
 Set progress = Nothing
-isProgress = False
 If WScript.Arguments.Count > 0 Then
     If WScript.Arguments(0) = "--setup-status" Then
-        isProgress = True
         MsgBox "Preparing your personal observatory..." & vbCrLf & vbCrLf & _
             "Installing Python packages. EphemeralDaddy will open automatically when setup finishes." & vbCrLf & _
             "You may dismiss this message; setup will continue.", vbInformation, "EphemeralDaddy | First light"
@@ -28,8 +26,12 @@ End If
 
 ' All subprocesses use the checkout as their working directory. Never expand
 ' inherited Python settings into a different environment.
+On Error Resume Next
 env.Remove "PYTHONHOME"
 env.Remove "PYTHONPATH"
+env.Remove "PYLAUNCHER_ALLOW_INSTALL"
+Err.Clear
+On Error GoTo 0
 env("PYTHONUNBUFFERED") = "1"
 env("PYTHON_MANAGER_AUTOMATIC_INSTALL") = "false"
 
@@ -98,6 +100,7 @@ End If
 python = Quote(venv & "\Scripts\python.exe")
 stamp = venv & "\.ephemeraldaddy-windows-requirements"
 signature = ReadText("requirements.txt")
+If Not createEnv Then signature = signature & vbCrLf & ReadText(venv & "\pyvenv.cfg")
 needsInstall = True
 If Not createEnv Then
     If fs.FileExists(stamp) Then
@@ -133,6 +136,7 @@ If needsInstall Then
         On Error GoTo 0
         Fail "Setup finished but its completion record could not be written."
     End If
+    signature = ReadText("requirements.txt") & vbCrLf & ReadText(venv & "\pyvenv.cfg")
     handle.Write signature
     handle.Close
     If Err.Number <> 0 Then
@@ -145,6 +149,7 @@ If needsInstall Then
 End If
 
 env("VIRTUAL_ENV") = fs.BuildPath(root, venv)
+If Not needsInstall Then env("PATH") = fs.BuildPath(root, venv & "\Scripts") & ";" & env("PATH")
 ' The environment's executable is invoked explicitly; activation is unnecessary.
 ReleaseLock
 Dim exitCode
@@ -158,9 +163,22 @@ End Function
 
 Function ReadText(path)
     Dim stream
+    On Error Resume Next
     Set stream = fs.OpenTextFile(path, 1, False)
-    ReadText = stream.ReadAll
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Fail "Could not read " & path & "."
+    End If
+    ReadText = ""
+    If Not stream.AtEndOfStream Then ReadText = stream.ReadAll
     stream.Close
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Fail "Could not read " & path & "."
+    End If
+    On Error GoTo 0
 End Function
 
 Function RunLogged(command)
@@ -183,8 +201,8 @@ Function UsableEnvironment(folder)
     Dim exe
     exe = folder & "\Scripts\python.exe"
     UsableEnvironment = False
-    If Not fs.FileExists(exe) Then Exit Function
-    If RunLogged(Quote(exe) & " -c " & Quote("import sys; assert sys.version_info >= (3,11) and sys.prefix != sys.base_prefix") & "") <> 0 Then Exit Function
+    If Not fs.FileExists(exe) Or Not fs.FileExists(folder & "\pyvenv.cfg") Then Exit Function
+    If RunLogged(Quote(exe) & " -c " & Quote("import sys; assert sys.version_info >= (3,11) and sys.prefix != sys.base_prefix")) <> 0 Then Exit Function
     If RunLogged(Quote(exe) & " -m pip --version") <> 0 Then Exit Function
     UsableEnvironment = True
 End Function
@@ -228,7 +246,7 @@ End Function
 
 Sub StopProgress()
     On Error Resume Next
-    If Not progress Is Nothing Then
+    If Not (progress Is Nothing) Then
         If progress.Status = 0 Then progress.Terminate
         Set progress = Nothing
     End If
