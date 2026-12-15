@@ -87,6 +87,19 @@ If you're a Windows user, you're in luck (at least in this regard)...
 Click the newest "Release" in the righthand Release panel on Ephemeral Daddy's Github page, and download that bad boy. Extract. Click the Setup EXE. You'll go through a proper installer. It'll be installed, visible in your Add/Remove programs, and you can uninstall it if you hate it. That's the easiest way.
 If you're on Mac or Linux, I'm sorry, I haven't finsihed that build yet. 1) I've just been shamefully lazy about the Linux build. Will try to knock that out sometime in 5/2026. 2) Mac requires an annual Developer account subscription at this time to sign the app so the avg Mac user will know how to install it without it getting shot down as an untrusted 'probable virus' app, and I haven't yet forked over the ransom money to Apple to get the app properly signed. Would rather do it all at once, for a bunch of apps, in the same year, and so far this is the only one that's at the official release stage. Hoping to complete an official signed .DMG Mac build sometime in 2026, but it's my first time trying, and my knowledge of the process remains theoretical at this juncture...
 
+## Windows: double-click source launcher
+
+If you downloaded the source rather than the packaged Setup EXE, extract the
+entire ZIP into Documents and double-click `Launch EphemeralDaddy.vbs`.
+It guides first-time users through Python 3.11 installation if needed, creates
+or reuses a local environment, installs requirements only when necessary,
+and opens the app without a Command Prompt window. Windows Script Host must
+be enabled; if your organization's policy blocks scripts, use the packaged
+release or the existing `run_ephemeraldaddy_windows.cmd` developer fallback.
+No system-wide security setting needs to be changed. First setup may need
+internet access. Keep the launcher in the extracted folder; a desktop
+shortcut is fine. See [launch instructions](How_to_run_app_from_Terminal!.txt).
+
 ## macOS: first-time setup without Terminal
 
 1. Download the repository ZIP and extract the entire folder to Documents.
