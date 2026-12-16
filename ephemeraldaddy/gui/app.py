@@ -1157,7 +1157,10 @@ from ephemeraldaddy.gui.features.charts.human_design_plot import (
     CENTER_HALF_HEIGHT,
     CENTER_HALF_WIDTH,
     CENTER_POSITIONS,
+    GATE_PULSE_INTERVAL_MS,
+    classify_noon_gate_certainty,
     draw_human_design_chart,
+    gate_pulse_alpha,
 )
 from ephemeraldaddy.gui.features.charts.human_design_analytics_panel import (
     build_human_design_analytics_panel,
@@ -37196,11 +37199,77 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
 
         figure = Figure(figsize=(7.9, 10.9))
         canvas = FigureCanvas(figure)
-        draw_human_design_chart(
+        possible_gates: set[int] = set()
+        if getattr(source_chart, "birthtime_unknown", False):
+            from ephemeraldaddy.analysis.time_sensitivity import (
+                TimeSensitivityConfig,
+                birth_date_key_for_chart,
+                compute_time_sensitivity,
+                load_time_sensitivity_result_for_chart,
+                save_time_sensitivity_result,
+            )
+
+            scan = None
+            try:
+                panel = getattr(self, "time_sensitivity_panel", None)
+                config = panel._current_config() if panel is not None else TimeSensitivityConfig()
+                uid = str(getattr(source_chart, "chart_uid", "") or "").strip()
+                scan = load_time_sensitivity_result_for_chart(source_chart, config) if uid else None
+                if (
+                    scan is None or scan.chart_uid != uid
+                    or scan.birth_date_key != birth_date_key_for_chart(source_chart)
+                    or scan.warnings
+                ):
+                    scan = compute_time_sensitivity(source_chart, config)
+                    if uid and not scan.warnings:
+                        try:
+                            save_time_sensitivity_result(scan)
+                        except Exception:
+                            logger.exception("Unable to cache Human Design time sensitivity")
+            except Exception:
+                logger.exception("Unable to determine Human Design gate certainty")
+                scan = None
+
+            possible_gates, other_possible, scan_valid = classify_noon_gate_certainty(
+                set(hd_result.active_gates), scan,
+            )
+            certainty_note = (
+                "Steady: definite | Pulsing: possible (noon)"
+                if scan_valid else "Pulsing: provisional (certainty unavailable)"
+            )
+            if other_possible:
+                certainty_note += f"\\nOther possible gates: {', '.join(map(str, sorted(other_possible)))}"
+            header_label.setText(header_label.text() + "\\n" + certainty_note)
+            header_label.setToolTip(
+                "Gate certainty is based on the existing sampled Time Sensitivity scan. "
+                "Activation colors, channels, centers and other properties are the noon snapshot. "
+                "Other possible gates are listed separately because their noon activation color is unknown."
+            )
+
+        pulsing_artists = draw_human_design_chart(
             figure,
             hd_result,
             chart_theme_colors=CHART_THEME_COLORS,
+            possible_gates=possible_gates,
         )
+        if pulsing_artists:
+            pulse_timer = QTimer(dialog)
+            pulse_timer.setInterval(GATE_PULSE_INTERVAL_MS)
+            pulse_elapsed_ms = 0
+
+            def _pulse_possible_gates() -> None:
+                nonlocal pulse_elapsed_ms
+                if not dialog.isVisible() or dialog.isMinimized():
+                    return
+                pulse_elapsed_ms += GATE_PULSE_INTERVAL_MS
+                alpha = gate_pulse_alpha(pulse_elapsed_ms)
+                for artist in pulsing_artists:
+                    artist.set_alpha(alpha)
+                canvas.draw_idle()
+
+            pulse_timer.timeout.connect(_pulse_possible_gates)
+            dialog.finished.connect(pulse_timer.stop)
+            pulse_timer.start()
 
         center_reference_by_name = {
             str(center_data.get("center", "")).strip(): center_data
@@ -37301,7 +37370,8 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
                     "border:1px solid #ffffff;"
                     "border-radius:4px;'>"
                     f"Gate {gate_text}"
-                    "</div>"
+                    + (" (possible)" if int(gate_text) in possible_gates else "")
+                    + "</div>"
                 )
                 QToolTip.showText(canvas.mapToGlobal(QPoint(int(event.x), int(event.y))), tooltip_text, canvas)
                 hovered_gate_text = gate_text

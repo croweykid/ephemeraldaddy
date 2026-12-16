@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from math import cos, tau
+
+from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from matplotlib.figure import Figure
 
@@ -145,6 +148,41 @@ PAIR_CHANNEL_ORDER_LEFT_TO_RIGHT: dict[tuple[str, str], list[tuple[int, int]]] =
 }
 
 
+def classify_noon_gate_certainty(
+    active_gates: set[int], scan_result: object | None,
+) -> tuple[set[int], set[int], bool]:
+    """Return pulsing noon gates, other possible gates, and scan validity.
+
+    A failed or incomplete scan never makes the noon approximation definite.
+    """
+    if scan_result is None or getattr(scan_result, "warnings", None):
+        return set(active_gates), set(), False
+    try:
+        summary = scan_result.human_design["gates"]
+        count = int(summary["sample_count"])
+        always = {int(gate) for gate in summary["always"]}
+        sometimes = {int(gate) for gate in summary["sometimes"]}
+        if (
+            count <= 0 or count != scan_result.sample_count
+            or not always or always & sometimes
+            or not always <= active_gates
+            or not active_gates <= (always | sometimes)
+        ):
+            return set(active_gates), set(), False
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return set(active_gates), set(), False
+    return active_gates & sometimes, sometimes - active_gates, True
+
+
+GATE_PULSE_PERIOD_MS = 8000
+GATE_PULSE_INTERVAL_MS = 100
+
+
+def gate_pulse_alpha(elapsed_ms: float) -> float:
+    """Smoothly fade from original opacity to the inactive track and back."""
+    return 0.95 * (1.0 + cos(tau * elapsed_ms / GATE_PULSE_PERIOD_MS)) / 2.0
+
+
 def draw_human_design_chart(
     figure: Figure,
     hd_result: HumanDesignResult,
@@ -155,7 +193,11 @@ def draw_human_design_chart(
     defined_centers_override: set[str] | frozenset[str] | None = None,
     personality_active_color: str = DEFAULT_CHANNEL_PERSONALITY_ACTIVE_COLOR,
     design_active_color: str = DEFAULT_CHANNEL_DESIGN_ACTIVE_COLOR,
-) -> None:
+    possible_gates: set[int] | None = None,
+) -> list[Line2D]:
+    """Draw the graph and return only the active artists eligible for pulsing."""
+    pulsing_artists: list[Line2D] = []
+    possible_gates = possible_gates or set()
     figure.clear()
     figure.patch.set_facecolor(chart_theme_colors["background"])
     ax = figure.add_axes(BODYGRAPH_AXES_BOUNDS)
@@ -244,6 +286,14 @@ def draw_human_design_chart(
                 gid=f"gate-segment:{gate}",
             )
             return
+        is_possible = gate in possible_gates
+        if is_possible:
+            # Preserve the normal inactive track beneath the fading activation.
+            ax.plot(
+                [start_x, end_x], [start_y, end_y],
+                color=CHANNEL_INACTIVE_COLOR, linewidth=3.0, alpha=0.95,
+            )
+        first_artist_index = len(ax.lines)
         if has_personality and has_design:
             ax.plot(
                 [start_x, end_x],
@@ -264,6 +314,8 @@ def draw_human_design_chart(
                 dash_capstyle="butt",
                 gid=f"gate-segment:{gate}",
             )
+            if is_possible:
+                pulsing_artists.extend(ax.lines[first_artist_index:])
             return
         active_color = personality_active_color if has_personality else design_active_color
         ax.plot(
@@ -274,6 +326,8 @@ def draw_human_design_chart(
             alpha=0.95,
             gid=f"gate-segment:{gate}",
         )
+        if is_possible:
+            pulsing_artists.extend(ax.lines[first_artist_index:])
 
     for gate_a, gate_b, center_a, center_b, channel_index, channel_count in ordered_channels:
         channel_key = _channel_key(gate_a, gate_b)
@@ -532,3 +586,4 @@ def draw_human_design_chart(
             )
         )
         ax.text(x, y, center_name, color="#ffffff", fontsize=7, ha="center", va="center", fontweight="bold")
+    return pulsing_artists
