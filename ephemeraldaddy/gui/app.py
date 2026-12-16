@@ -1088,6 +1088,7 @@ from ephemeraldaddy.gui.features.charts.text_summary import (
     _synastry_pair_weight,
     format_chart_text,
 )
+from ephemeraldaddy.core.human_design_system import HumanDesignResult
 from ephemeraldaddy.analysis.human_design import (
     build_awareness_stream_completion,
     build_circuit_group_completion,
@@ -37194,10 +37195,10 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
             if str(center_data.get("center", "")).strip()
         }
 
-        def _show_center_info(center_name: str) -> None:
+        def _show_center_info(center_name: str, preview_result: HumanDesignResult) -> None:
             center_meta = center_reference_by_name.get(center_name, {})
             description = str(center_meta.get("description", "No center description available.")).strip()
-            is_defined = center_name in hd_result.defined_centers
+            is_defined = center_name in preview_result.defined_centers
             state_label = "Defined" if is_defined else "Undefined"
             state_detail_key = "defined" if is_defined else "undefined"
             state_detail = str(center_meta.get(state_detail_key, "No details available.")).strip()
@@ -37213,12 +37214,12 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
                 )
             )
 
-        def _show_popout_gate_info(gate: int) -> None:
-            matching_lines = gate_lines_for_gate(hd_result, int(gate))
+        def _show_popout_gate_info(gate: int, preview_result: HumanDesignResult, preview_chart: Chart) -> None:
+            matching_lines = gate_lines_for_gate(preview_result, int(gate))
             selected_line = matching_lines[0] if len(matching_lines) == 1 else None
             self._run_with_chart_info_output(
                 chart_info_output,
-                lambda: self._show_human_design_gate_line_info(int(gate), selected_line, chart_context=source_chart),
+                lambda: self._show_human_design_gate_line_info(int(gate), selected_line, chart_context=preview_chart),
             )
 
         chart_container = HumanDesignBodygraph(
