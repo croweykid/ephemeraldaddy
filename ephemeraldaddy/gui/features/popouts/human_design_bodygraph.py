@@ -5,11 +5,15 @@ from collections.abc import Callable
 from copy import copy
 import logging
 
+from PySide6.QtGui import QColor, QFont, QPainter, QPalette
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backend_bases import MouseEvent
 from matplotlib.figure import Figure
 from PySide6.QtCore import QObject, QPoint, QRunnable, QThreadPool, Qt, QTimer, Signal, Slot
-from PySide6.QtWidgets import QDialog, QGridLayout, QLabel, QSizePolicy, QToolTip, QWidget
+from PySide6.QtWidgets import (
+    QDialog, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QSlider,
+    QStyle, QStyleOptionSlider, QToolButton, QToolTip, QVBoxLayout, QWidget,
+)
 
 from ephemeraldaddy.analysis.time_sensitivity import (
     TimeSensitivityConfig,
@@ -27,7 +31,64 @@ from .human_design_plot import (
     gate_pulse_alpha,
 )
 
+from .human_design_timeline import (
+    DAY_END, initial_minute, preview_at_minute, time_label,
+    timeline_color, timeline_expanded_by_default,
+)
+
 logger = logging.getLogger(__name__)
+
+
+class _HourglassSlider(QSlider):
+    """Use Qt's native slider hit testing with a small painted emoji handle."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(Qt.Horizontal, parent)
+        self.setRange(0, DAY_END)
+        self.setSingleStep(1)
+        self.setPageStep(60)
+        self.setMinimumHeight(28)
+        self.setAccessibleName("Hypothetical local birth time")
+        self.setStyleSheet(
+            "QSlider::groove:horizontal {height: 4px; background: rgba(255,255,255,100);}"
+            "QSlider::handle:horizontal {width: 20px; margin: -9px 0; background: transparent;}"
+        )
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        option = QStyleOptionSlider()
+        self.initStyleOption(option)
+        handle = self.style().subControlRect(
+            QStyle.CC_Slider, option, QStyle.SC_SliderHandle, self,
+        )
+        painter = QPainter(self)
+        font = QFont(self.font())
+        font.setPixelSize(16)
+        painter.setFont(font)
+        painter.drawText(handle, Qt.AlignCenter, "⏳")
+        painter.end()
+
+
+class _PreviewSignals(QObject):
+    completed = Signal(int, object, str)
+
+
+class _PreviewWorker(QRunnable):
+    def __init__(self, chart: Chart, minute: int) -> None:
+        super().__init__()
+        self.chart = copy(chart)
+        self.minute = minute
+        self.signals = _PreviewSignals()
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            result = preview_at_minute(self.chart, self.minute)
+        except Exception as exc:
+            self.signals.completed.emit(self.minute, None, str(exc))
+        else:
+            self.signals.completed.emit(self.minute, result, "")
+
 
 
 class _GateScanSignals(QObject):
@@ -70,13 +131,26 @@ class HumanDesignBodygraph(QWidget):
         self, dialog: QDialog, chart: Chart, hd_result: HumanDesignResult,
         header_label: QLabel, *, chart_theme_colors: dict[str, str],
         scan_config: TimeSensitivityConfig | None,
-        on_gate_selected: Callable[[int], None],
-        on_center_selected: Callable[[str], None],
+        on_gate_selected: Callable[[int, HumanDesignResult, Chart], None],
+        on_center_selected: Callable[[str, HumanDesignResult], None],
     ) -> None:
         super().__init__(dialog)
         self._dialog = dialog
         self._result = hd_result
-        self._colors = chart_theme_colors
+        self._original_chart = copy(chart)
+        self._display_chart = self._original_chart
+        self._baseline_minute = initial_minute(chart)
+        self._display_minute = self._baseline_minute
+        self._requested_minute = self._baseline_minute
+        self._preview_cache = {self._baseline_minute: (self._original_chart, hd_result)}
+        self._preview_busy = False
+        self._scan_started = False
+        self._scan_result = None
+        self._scan_config = scan_config or TimeSensitivityConfig()
+        self._base_colors = dict(chart_theme_colors)
+        self._colors = dict(chart_theme_colors)
+        self._original_palette = dialog.palette()
+        self._original_autofill = dialog.autoFillBackground()
         self._header = header_label
         self._header_text = header_label.text()
         self._on_gate_selected = on_gate_selected
@@ -96,7 +170,55 @@ class HumanDesignBodygraph(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self._canvas, 0, 0)
-        layout.addWidget(header_label, 0, 0, Qt.AlignLeft | Qt.AlignTop)
+        overlay = QWidget(self)
+        overlay_layout = QVBoxLayout(overlay)
+        overlay_layout.setContentsMargins(0, 0, 0, 0)
+        overlay_layout.setSpacing(3)
+        self._timeline_toggle = QToolButton(overlay)
+        self._timeline_toggle.setText("⏳")
+        self._timeline_toggle.setCheckable(True)
+        self._timeline_toggle.setToolTip("Show/hide hypothetical birth-time timeline")
+        self._timeline_toggle.setAccessibleName("Show or hide birth-time timeline")
+        font = self._timeline_toggle.font()
+        font.setPixelSize(16)
+        self._timeline_toggle.setFont(font)
+        overlay_layout.addWidget(self._timeline_toggle, 0, Qt.AlignLeft)
+        self._timeline = QWidget(overlay)
+        timeline_layout = QVBoxLayout(self._timeline)
+        timeline_layout.setContentsMargins(4, 0, 4, 0)
+        timeline_layout.setSpacing(2)
+        controls = QHBoxLayout()
+        self._time_text = QLabel(time_label(self._baseline_minute), self._timeline)
+        controls.addWidget(self._time_text)
+        controls.addStretch()
+        reset = QToolButton(self._timeline)
+        reset.setText("Reset")
+        reset.setToolTip("Return to the original calculation time")
+        reset.clicked.connect(lambda: self._slider.setValue(self._baseline_minute))
+        controls.addWidget(reset)
+        timeline_layout.addLayout(controls)
+        self._slider = _HourglassSlider(self._timeline)
+        self._slider.setValue(self._baseline_minute)
+        timeline_layout.addWidget(self._slider)
+        endpoints = QHBoxLayout()
+        for text in ("00:00", "12:00", "23:59"):
+            endpoints.addWidget(QLabel(text, self._timeline))
+            if text != "23:59":
+                endpoints.addStretch()
+        timeline_layout.addLayout(endpoints)
+        self._timeline.setMinimumWidth(240)
+        overlay_layout.addWidget(self._timeline)
+        overlay_layout.addWidget(header_label)
+        layout.addWidget(overlay, 0, 0, Qt.AlignLeft | Qt.AlignTop)
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(70)
+        self._preview_timer.timeout.connect(self._start_preview)
+        self._slider.valueChanged.connect(self._request_preview)
+        expanded = timeline_expanded_by_default(chart)
+        self._timeline.setVisible(expanded)
+        self._timeline_toggle.setChecked(expanded)
+        self._timeline_toggle.toggled.connect(self._toggle_timeline)
 
         self._timer = QTimer(self)
         self._timer.setInterval(GATE_PULSE_INTERVAL_MS)
@@ -108,11 +230,112 @@ class HumanDesignBodygraph(QWidget):
                 "Gate certainty uses the existing sampled Time Sensitivity scan. "
                 "Activation colors, channels, centers and other properties are the selected time snapshot."
             )
-            worker = _GateScanWorker(chart, scan_config or TimeSensitivityConfig())
-            worker.signals.completed.connect(self._scan_completed, Qt.QueuedConnection)
-            QThreadPool.globalInstance().start(worker)
+            self._start_certainty_scan()
         else:
             self._render(set(), "")
+        if expanded:
+            self._apply_background(self._baseline_minute)
+
+    def _start_certainty_scan(self) -> None:
+        if self._scan_started:
+            return
+        self._scan_started = True
+        worker = _GateScanWorker(self._original_chart, self._scan_config)
+        worker.signals.completed.connect(self._scan_completed, Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(worker)
+
+    def _toggle_timeline(self, expanded: bool) -> None:
+        self._timeline.setVisible(expanded)
+        if expanded:
+            self._start_certainty_scan()
+            self._apply_background(self._requested_minute)
+        elif self._requested_minute == self._baseline_minute:
+            self._colors = dict(self._base_colors)
+            self._dialog.setPalette(self._original_palette)
+            self._dialog.setAutoFillBackground(self._original_autofill)
+            self._figure.patch.set_facecolor(self._colors["background"])
+            if self._figure.axes:
+                self._figure.axes[0].set_facecolor(self._colors["background"])
+            self._canvas.draw_idle()
+
+    def _apply_background(self, minute: int) -> None:
+        color = timeline_color(minute)
+        self._colors["background"] = color
+        palette = self._dialog.palette()
+        palette.setColor(QPalette.Window, QColor(color))
+        self._dialog.setPalette(palette)
+        self._dialog.setAutoFillBackground(True)
+        self._figure.patch.set_facecolor(color)
+        if self._figure.axes:
+            self._figure.axes[0].set_facecolor(color)
+        self._canvas.draw_idle()
+
+    def _request_preview(self, minute: int) -> None:
+        if self._closed:
+            return
+        self._requested_minute = minute
+        self._apply_background(minute)
+        self._time_text.setText(time_label(minute))
+        if minute in self._preview_cache:
+            self._preview_timer.stop()
+            self._show_preview(minute, self._preview_cache[minute])
+        else:
+            self._time_text.setText(time_label(minute) + " · calculating…")
+            self._preview_timer.start()
+
+    def _start_preview(self) -> None:
+        if self._closed or self._preview_busy:
+            return
+        minute = self._requested_minute
+        if minute in self._preview_cache:
+            return
+        self._preview_busy = True
+        worker = _PreviewWorker(self._original_chart, minute)
+        worker.signals.completed.connect(self._preview_completed, Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(worker)
+
+    @Slot(int, object, str)
+    def _preview_completed(self, minute: int, result: object, error: str) -> None:
+        self._preview_busy = False
+        if self._closed:
+            return
+        if result is not None:
+            self._preview_cache[minute] = result
+        if minute == self._requested_minute:
+            if result is not None:
+                self._show_preview(minute, result)
+            else:
+                self._time_text.setText(time_label(minute) + " · unavailable")
+                self._time_text.setToolTip(error)
+        elif self._requested_minute not in self._preview_cache:
+            self._preview_timer.start()
+
+    def _show_preview(self, minute: int, result: tuple[Chart, HumanDesignResult]) -> None:
+        self._display_minute = minute
+        self._display_chart, self._result = result
+        self._time_text.setText(time_label(minute))
+        self._time_text.setToolTip("")
+        self._refresh_certainty()
+
+    def _refresh_certainty(self) -> None:
+        preview = self._display_minute != self._baseline_minute
+        if not self._original_chart.birthtime_unknown and not preview:
+            self._render(set(), "")
+            return
+        possible, other, valid = classify_noon_gate_certainty(set(self._result.active_gates), self._scan_result)
+        note = (
+            "Steady: definite | Pulsing: possible"
+            if valid else "Pulsing: provisional (certainty unavailable)"
+        )
+        if other:
+            note += "\nOther possible gates: " + ", ".join(map(str, sorted(other)))
+        if preview:
+            note = (
+                f"Preview: {time_label(self._display_minute)} (not saved)\n"
+                f"{self._result.hd_type} | {self._result.authority} | {self._result.profile}\n"
+                "Other panels/export: original chart\n" + note
+            )
+        self._render(possible, note)
 
     def _render(self, possible: set[int], note: str) -> None:
         self._possible_gates = possible
@@ -133,17 +356,12 @@ class HumanDesignBodygraph(QWidget):
     def _scan_completed(self, scan: TimeSensitivityResult | None) -> None:
         if self._closed:
             return
-        possible, other, valid = classify_noon_gate_certainty(set(self._result.active_gates), scan)
-        note = (
-            "Steady: definite | Pulsing: possible"
-            if valid else "Pulsing: provisional (certainty unavailable)"
-        )
-        if other:
-            note += "\nOther possible gates: " + ", ".join(map(str, sorted(other)))
-        self._render(possible, note)
+        self._scan_result = scan
+        self._refresh_certainty()
 
     def _stop(self, _result: int) -> None:
         self._closed = True
+        self._preview_timer.stop()
         self._timer.stop()
         QToolTip.hideText()
 
@@ -176,14 +394,14 @@ class HumanDesignBodygraph(QWidget):
             return
         gate = self._gate_at(event)
         if gate is not None:
-            self._on_gate_selected(gate)
+            self._on_gate_selected(gate, self._result, self._display_chart)
             return
         for name, (x, y) in CENTER_POSITIONS.items():
             if (
                 abs(event.xdata - x) <= CENTER_HALF_WIDTH
                 and abs(event.ydata - (y + BODYGRAPH_VERTICAL_OFFSET)) <= CENTER_HALF_HEIGHT
             ):
-                self._on_center_selected(name)
+                self._on_center_selected(name, self._result)
                 return
 
     def _hover(self, event: MouseEvent) -> None:
