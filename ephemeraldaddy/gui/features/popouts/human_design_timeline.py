@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 from copy import copy
-from datetime import datetime
 from typing import TYPE_CHECKING
 
-from ephemeraldaddy.core.human_design_system import HumanDesignResult, calculate_human_design
+from ephemeraldaddy.analysis.human_design import build_human_design_result
+from ephemeraldaddy.core.human_design_system import HumanDesignResult
 from ephemeraldaddy.gui.features.chart_editor.time_sensitivity.hourly_scan import (
     _sampling_timezone, _valid_local_candidates,
 )
@@ -64,4 +64,4 @@ def preview_at_minute(chart: Chart, minute: int) -> tuple[Chart, HumanDesignResu
     variant.dt = candidates[0]
     variant.dt_local = candidates[0]
     variant.retcon_time_used = False
-    return variant, calculate_human_design(variant)
+    return variant, build_human_design_result(variant)

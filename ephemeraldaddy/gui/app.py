@@ -1088,6 +1088,7 @@ from ephemeraldaddy.gui.features.charts.text_summary import (
     _synastry_pair_weight,
     format_chart_text,
 )
+from ephemeraldaddy.core.human_design_system import HumanDesignResult
 from ephemeraldaddy.analysis.human_design import (
     build_awareness_stream_completion,
     build_circuit_group_completion,

@@ -32,8 +32,30 @@ def test_preview_never_mutates_source_chart(monkeypatch):
     dt = datetime(2000, 1, 1, 12, tzinfo=timezone.utc)
     chart = SimpleNamespace(dt=dt, dt_local=dt, retcon_time_used=True)
     monkeypatch.setattr(timeline, "_sampling_timezone", lambda *_: timezone.utc)
-    monkeypatch.setattr(timeline, "calculate_human_design", lambda chart: chart.dt)
+    monkeypatch.setattr(timeline, "build_human_design_result", lambda chart: chart.dt)
     variant, result = timeline.preview_at_minute(chart, 1439)
     assert variant is not chart and result.hour == 23 and result.minute == 59
     assert not variant.retcon_time_used
     assert chart.dt == dt and chart.retcon_time_used
+
+
+def test_nonexistent_dst_time_is_not_silently_shifted(monkeypatch):
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo("America/New_York")
+    chart = SimpleNamespace(dt=datetime(2024, 3, 10, 12, tzinfo=zone))
+    monkeypatch.setattr(timeline, "_sampling_timezone", lambda *_: zone)
+    with pytest.raises(ValueError, match="does not exist"):
+        timeline.preview_at_minute(chart, 150)
+
+
+def test_repeated_dst_time_uses_earlier_occurrence(monkeypatch):
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo("America/New_York")
+    chart = SimpleNamespace(dt=datetime(2024, 11, 3, 12, tzinfo=zone))
+    monkeypatch.setattr(timeline, "_sampling_timezone", lambda *_: zone)
+    monkeypatch.setattr(timeline, "build_human_design_result", lambda variant: variant.dt)
+    variant, result = timeline.preview_at_minute(chart, 90)
+    assert result.fold == 0
+    assert result.astimezone(timezone.utc).hour == 5
