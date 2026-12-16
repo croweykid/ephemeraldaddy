@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from math import cos, tau
 
-from matplotlib.lines import Line2D
+from matplotlib.artist import Artist
 from matplotlib.patches import Rectangle
 from matplotlib.figure import Figure
 
@@ -174,13 +174,46 @@ def classify_noon_gate_certainty(
     return active_gates & sometimes, sometimes - active_gates, True
 
 
-GATE_PULSE_PERIOD_MS = 8000
+def possible_center_definitions(defined: set[str], scan_result: object | None) -> set[str]:
+    """Reuse the center presence summary, including currently undefined possibilities."""
+    if scan_result is None or getattr(scan_result, "warnings", None):
+        return set(defined)
+    try:
+        summary = scan_result.human_design["centers"]
+        count = int(summary["sample_count"])
+        always = set(summary["always"])
+        sometimes = set(summary["sometimes"])
+        if (
+            count <= 0 or count != scan_result.sample_count
+            or always & sometimes
+            or not always <= defined
+            or not defined <= (always | sometimes)
+            or not (always | sometimes) <= set(CENTER_POSITIONS)
+        ):
+            return set(defined)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return set(defined)
+    return sometimes
+
+
+GATE_PULSE_PERIOD_MS = 4000
 GATE_PULSE_INTERVAL_MS = 100
 
 
 def gate_pulse_alpha(elapsed_ms: float) -> float:
     """Smoothly fade from original opacity to the inactive track and back."""
     return 0.95 * (1.0 + cos(tau * elapsed_ms / GATE_PULSE_PERIOD_MS)) / 2.0
+
+
+def pulse_artist_alpha(artist: Artist, elapsed_ms: float) -> float:
+    """Keep the center animation synchronized with its gate animation."""
+    alpha = gate_pulse_alpha(elapsed_ms)
+    gid = artist.get_gid() or ""
+    if gid.startswith("center-definition:"):
+        return alpha / 0.95
+    if gid.startswith("center-possible-outline:"):
+        return 0.45 * alpha / 0.95
+    return alpha
 
 
 def draw_human_design_chart(
@@ -194,10 +227,12 @@ def draw_human_design_chart(
     personality_active_color: str = DEFAULT_CHANNEL_PERSONALITY_ACTIVE_COLOR,
     design_active_color: str = DEFAULT_CHANNEL_DESIGN_ACTIVE_COLOR,
     possible_gates: set[int] | None = None,
-) -> list[Line2D]:
-    """Draw the graph and return only the active artists eligible for pulsing."""
-    pulsing_artists: list[Line2D] = []
+    possible_centers: set[str] | None = None,
+) -> list[Artist]:
+    """Draw the graph and return only artists eligible for pulsing."""
+    pulsing_artists: list[Artist] = []
     possible_gates = possible_gates or set()
+    possible_centers = possible_centers or set()
     figure.clear()
     figure.patch.set_facecolor(chart_theme_colors["background"])
     ax = figure.add_axes(BODYGRAPH_AXES_BOUNDS)
@@ -572,18 +607,30 @@ def draw_human_design_chart(
     for center_name, (x, y) in CENTER_POSITIONS.items():
         y = _offset_center_y(y)
         defined = center_name in defined_centers
-        edge = "#c8914f" if defined else chart_theme_colors["spine"]
-        fill = CENTER_FILL_COLORS.get(center_name, "#2f3d45") #"#2f3d45" if defined else "#2a2a2a"
+        uncertain = center_name in possible_centers
+        edge = "#c8914f" if defined and not uncertain else chart_theme_colors["spine"]
+        fill = CENTER_FILL_COLORS.get(center_name, "#2f3d45")
+        bounds = (x - 0.08, y - 0.045)
         ax.add_patch(
             Rectangle(
-                (x - 0.08, y - 0.045),
-                CENTER_HALF_WIDTH * 2,
-                CENTER_HALF_HEIGHT * 2,
-                linewidth=1.4,
-                edgecolor=edge,
-                facecolor=fill,
-                alpha=1.0 if defined else 0.15,
+                bounds, CENTER_HALF_WIDTH * 2, CENTER_HALF_HEIGHT * 2,
+                linewidth=1.4, edgecolor=edge, facecolor=fill,
+                alpha=1.0 if defined and not uncertain else 0.15,
             )
         )
+        if uncertain:
+            # A currently defined center fades toward its normal undefined state.
+            # A currently undefined possibility gets only a faint pulsing outline,
+            # never a filled defined state at a time when it is actually undefined.
+            pulse = Rectangle(
+                bounds, CENTER_HALF_WIDTH * 2, CENTER_HALF_HEIGHT * 2,
+                linewidth=1.4,
+                edgecolor="#c8914f" if defined else chart_theme_colors["spine"],
+                facecolor=fill if defined else "none",
+                alpha=1.0 if defined else 0.45,
+                gid=f"center-definition:{center_name}" if defined else f"center-possible-outline:{center_name}",
+            )
+            ax.add_patch(pulse)
+            pulsing_artists.append(pulse)
         ax.text(x, y, center_name, color="#ffffff", fontsize=7, ha="center", va="center", fontweight="bold")
     return pulsing_artists

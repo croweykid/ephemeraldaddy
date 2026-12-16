@@ -5,7 +5,9 @@ from copy import copy
 from typing import TYPE_CHECKING
 
 from ephemeraldaddy.analysis.human_design import build_human_design_result
-from ephemeraldaddy.core.human_design_system import HumanDesignResult
+from ephemeraldaddy.core.human_design_system import (
+    HumanDesignResult, _effective_human_design_datetime,
+)
 from ephemeraldaddy.gui.features.chart_editor.time_sensitivity.hourly_scan import (
     _sampling_timezone, _valid_local_candidates,
 )
@@ -28,6 +30,19 @@ def initial_minute(chart: Chart) -> int:
     if chart.birthtime_unknown:
         return NOON
     return chart.dt.hour * 60 + chart.dt.minute
+
+
+def original_result_minute(chart: Chart, result: HumanDesignResult) -> int:
+    """Use the actual HD result instant, not the slider's preferred initial time."""
+    effective = _effective_human_design_datetime(chart)
+    local = result.birth_utc.astimezone(effective.tzinfo)
+    return local.hour * 60 + local.minute
+
+
+def initial_preview_cache(chart: Chart, result: HumanDesignResult) -> dict[int, tuple[Chart, HumanDesignResult]]:
+    """Never assign a midpoint (or another effective time) to the noon key."""
+    minute = initial_minute(chart)
+    return {minute: (chart, result)} if original_result_minute(chart, result) == minute else {}
 
 
 def time_label(minute: int) -> str:

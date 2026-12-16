@@ -28,11 +28,12 @@ from ephemeraldaddy.core.human_design_system import HumanDesignResult
 from .human_design_plot import (
     BODYGRAPH_VERTICAL_OFFSET, CENTER_HALF_HEIGHT, CENTER_HALF_WIDTH, CENTER_POSITIONS,
     GATE_PULSE_INTERVAL_MS, classify_noon_gate_certainty, draw_human_design_chart,
-    gate_pulse_alpha,
+    possible_center_definitions, pulse_artist_alpha,
 )
 
 from .human_design_timeline import (
-    DAY_END, initial_minute, preview_at_minute, time_label,
+    DAY_END, initial_minute, initial_preview_cache, original_result_minute,
+    preview_at_minute, time_label,
     timeline_color, timeline_expanded_by_default,
 )
 
@@ -140,9 +141,11 @@ class HumanDesignBodygraph(QWidget):
         self._original_chart = copy(chart)
         self._display_chart = self._original_chart
         self._baseline_minute = initial_minute(chart)
-        self._display_minute = self._baseline_minute
+        self._original_minute = original_result_minute(chart, hd_result)
+        self._display_minute = self._original_minute
         self._requested_minute = self._baseline_minute
-        self._preview_cache = {self._baseline_minute: (self._original_chart, hd_result)}
+        self._preview_cache = initial_preview_cache(self._original_chart, hd_result)
+        self._animate_centers = timeline_expanded_by_default(chart)
         self._preview_busy = False
         self._scan_started = False
         self._scan_result = None
@@ -193,8 +196,8 @@ class HumanDesignBodygraph(QWidget):
         controls.addStretch()
         reset = QToolButton(self._timeline)
         reset.setText("Reset")
-        reset.setToolTip("Return to the original calculation time")
-        reset.clicked.connect(lambda: self._slider.setValue(self._baseline_minute))
+        reset.setToolTip("Return to the initial timeline time")
+        reset.clicked.connect(self._reset_preview)
         controls.addWidget(reset)
         timeline_layout.addLayout(controls)
         self._slider = _HourglassSlider(self._timeline)
@@ -225,7 +228,7 @@ class HumanDesignBodygraph(QWidget):
         self._timer.timeout.connect(self._pulse)
         dialog.finished.connect(self._stop)
         if chart.birthtime_unknown:
-            self._render(set(hd_result.active_gates), "Pulsing: provisional (checking certainty)")
+            self._refresh_certainty()
             self._header.setToolTip(
                 "Gate certainty uses the existing sampled Time Sensitivity scan. "
                 "Activation colors, channels, centers and other properties are the selected time snapshot."
@@ -235,6 +238,14 @@ class HumanDesignBodygraph(QWidget):
             self._render(set(), "")
         if expanded:
             self._apply_background(self._baseline_minute)
+        if self._baseline_minute not in self._preview_cache:
+            self._request_preview(self._baseline_minute)
+
+    def _reset_preview(self) -> None:
+        if self._slider.value() == self._baseline_minute:
+            self._request_preview(self._baseline_minute)
+        else:
+            self._slider.setValue(self._baseline_minute)
 
     def _start_certainty_scan(self) -> None:
         if self._scan_started:
@@ -280,7 +291,9 @@ class HumanDesignBodygraph(QWidget):
             self._preview_timer.stop()
             self._show_preview(minute, self._preview_cache[minute])
         else:
-            self._time_text.setText(time_label(minute) + " · calculating…")
+            self._time_text.setText(
+                time_label(minute) + " · calculating… (showing " + time_label(self._display_minute) + ")"
+            )
             self._preview_timer.start()
 
     def _start_preview(self) -> None:
@@ -305,7 +318,9 @@ class HumanDesignBodygraph(QWidget):
             if result is not None:
                 self._show_preview(minute, result)
             else:
-                self._time_text.setText(time_label(minute) + " · unavailable")
+                self._time_text.setText(
+                    time_label(minute) + " · unavailable (showing " + time_label(self._display_minute) + ")"
+                )
                 self._time_text.setToolTip(error)
         elif self._requested_minute not in self._preview_cache:
             self._preview_timer.start()
@@ -318,7 +333,7 @@ class HumanDesignBodygraph(QWidget):
         self._refresh_certainty()
 
     def _refresh_certainty(self) -> None:
-        preview = self._display_minute != self._baseline_minute
+        preview = self._display_minute != self._original_minute
         if not self._original_chart.birthtime_unknown and not preview:
             self._render(set(), "")
             return
@@ -329,15 +344,23 @@ class HumanDesignBodygraph(QWidget):
         )
         if other:
             note += "\nOther possible gates: " + ", ".join(map(str, sorted(other)))
+        centers = (
+            possible_center_definitions(set(self._result.defined_centers), self._scan_result)
+            if self._animate_centers else set()
+        )
+        if centers:
+            note += "\nPulsing centers: possible definitions"
+        if self._original_chart.birthtime_unknown and not preview:
+            note = f"Bodygraph time: {time_label(self._display_minute)} (provisional)\n" + note
         if preview:
             note = (
                 f"Preview: {time_label(self._display_minute)} (not saved)\n"
                 f"{self._result.hd_type} | {self._result.authority} | {self._result.profile}\n"
                 "Other panels/export: original chart\n" + note
             )
-        self._render(possible, note)
+        self._render(possible, note, possible_centers=centers)
 
-    def _render(self, possible: set[int], note: str) -> None:
+    def _render(self, possible: set[int], note: str, *, possible_centers: set[str] | None = None) -> None:
         self._possible_gates = possible
         self._elapsed_ms = 0
         self._timer.stop()
@@ -346,7 +369,7 @@ class HumanDesignBodygraph(QWidget):
         self._header.setText(self._header_text + ("\n" + note if note else ""))
         self._pulsing_artists = draw_human_design_chart(
             self._figure, self._result, chart_theme_colors=self._colors,
-            possible_gates=possible,
+            possible_gates=possible, possible_centers=possible_centers,
         )
         if self._pulsing_artists:
             self._timer.start()
@@ -369,9 +392,8 @@ class HumanDesignBodygraph(QWidget):
         if self._closed or not self._dialog.isVisible() or self._dialog.isMinimized():
             return
         self._elapsed_ms += GATE_PULSE_INTERVAL_MS
-        alpha = gate_pulse_alpha(self._elapsed_ms)
         for artist in self._pulsing_artists:
-            artist.set_alpha(alpha)
+            artist.set_alpha(pulse_artist_alpha(artist, self._elapsed_ms))
         self._canvas.draw_idle()
 
     def _gate_at(self, event: MouseEvent) -> int | None:

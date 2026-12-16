@@ -59,3 +59,22 @@ def test_repeated_dst_time_uses_earlier_occurrence(monkeypatch):
     variant, result = timeline.preview_at_minute(chart, 90)
     assert result.fold == 0
     assert result.astimezone(timezone.utc).hour == 5
+
+
+def test_range_midpoint_is_not_cached_as_noon():
+    dt = datetime(2000, 1, 1, 3, tzinfo=timezone.utc)
+    chart = SimpleNamespace(
+        dt=dt, birthtime_unknown=True, retcon_time_used=False,
+        rectification_range_used=True,
+    )
+    result = SimpleNamespace(birth_utc=dt)
+    assert timeline.initial_minute(chart) == 720
+    assert timeline.original_result_minute(chart, result) == 180
+    assert timeline.initial_preview_cache(chart, result) == {}
+
+
+def test_actual_noon_is_reusable():
+    dt = datetime(2000, 1, 1, 12, tzinfo=timezone.utc)
+    chart = SimpleNamespace(dt=dt, birthtime_unknown=True, retcon_time_used=False)
+    result = SimpleNamespace(birth_utc=dt)
+    assert timeline.initial_preview_cache(chart, result) == {720: (chart, result)}
