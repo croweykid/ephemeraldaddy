@@ -1152,13 +1152,7 @@ from ephemeraldaddy.analysis.human_design_reference import (
     canonicalize_hd_authority_label,
     #format_gate_line_info,
 )
-from ephemeraldaddy.gui.features.charts.human_design_plot import (
-    BODYGRAPH_VERTICAL_OFFSET,
-    CENTER_HALF_HEIGHT,
-    CENTER_HALF_WIDTH,
-    CENTER_POSITIONS,
-    draw_human_design_chart,
-)
+from ephemeraldaddy.gui.features.popouts.human_design_bodygraph import HumanDesignBodygraph
 from ephemeraldaddy.gui.features.charts.human_design_analytics_panel import (
     build_human_design_analytics_panel,
 )
@@ -37194,14 +37188,6 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
             header_font.setPointSizeF(max(1.0, header_font.pointSizeF() * 0.65))
         header_label.setFont(header_font)
 
-        figure = Figure(figsize=(7.9, 10.9))
-        canvas = FigureCanvas(figure)
-        draw_human_design_chart(
-            figure,
-            hd_result,
-            chart_theme_colors=CHART_THEME_COLORS,
-        )
-
         center_reference_by_name = {
             str(center_data.get("center", "")).strip(): center_data
             for center_data in HD_CENTERS.values()
@@ -37235,91 +37221,12 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
                 lambda: self._show_human_design_gate_line_info(int(gate), selected_line, chart_context=source_chart),
             )
 
-        def _on_bodygraph_click(event: Any) -> None:
-            if event.inaxes is None or event.xdata is None or event.ydata is None:
-                return
-            if not figure.axes or event.inaxes is not figure.axes[0]:
-                return
-            for line in event.inaxes.lines:
-                gate_segment_id = str(getattr(line, "get_gid", lambda: "")() or "")
-                if not gate_segment_id.startswith("gate-segment:"):
-                    continue
-                contains, _info = line.contains(event)
-                if not contains:
-                    continue
-                gate_text = gate_segment_id.split(":", 1)[1]
-                if not gate_text.isdigit():
-                    continue
-                _show_popout_gate_info(int(gate_text))
-                return
-            click_x = float(event.xdata)
-            click_y = float(event.ydata)
-            for center_name, (center_x, center_y) in CENTER_POSITIONS.items():
-                center_y += BODYGRAPH_VERTICAL_OFFSET
-                if (
-                    abs(click_x - center_x) <= CENTER_HALF_WIDTH
-                    and abs(click_y - center_y) <= CENTER_HALF_HEIGHT
-                ):
-                    _show_center_info(center_name)
-                    return
-
-        canvas.mpl_connect("button_press_event", _on_bodygraph_click)
-
-        hovered_gate_text: str | None = None
-
-        def _on_bodygraph_hover(event: Any) -> None:
-            nonlocal hovered_gate_text
-            if event.inaxes is None or event.x is None or event.y is None:
-                if hovered_gate_text is not None:
-                    QToolTip.hideText()
-                    hovered_gate_text = None
-                return
-            if not figure.axes or event.inaxes is not figure.axes[0]:
-                if hovered_gate_text is not None:
-                    QToolTip.hideText()
-                    hovered_gate_text = None
-                return
-            for line in event.inaxes.lines:
-                gate_segment_id = str(getattr(line, "get_gid", lambda: "")() or "")
-                if not gate_segment_id.startswith("gate-segment:"):
-                    continue
-                contains, _info = line.contains(event)
-                if not contains:
-                    continue
-                gate_text = gate_segment_id.split(":", 1)[1]
-                if not gate_text:
-                    continue
-                if hovered_gate_text == gate_text:
-                    return
-                tooltip_text = (
-                    "<div style='"
-                    "background-color:#000000;"
-                    "color:#ffffff;"
-                    "font-size:18px;"
-                    "font-weight:700;"
-                    "padding:6px 10px;"
-                    "border:1px solid #ffffff;"
-                    "border-radius:4px;'>"
-                    f"Gate {gate_text}"
-                    "</div>"
-                )
-                QToolTip.showText(canvas.mapToGlobal(QPoint(int(event.x), int(event.y))), tooltip_text, canvas)
-                hovered_gate_text = gate_text
-                return
-            if hovered_gate_text is not None:
-                QToolTip.hideText()
-                hovered_gate_text = None
-
-        canvas.mpl_connect("motion_notify_event", _on_bodygraph_hover)
-        canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        canvas.draw_idle()
-
-        chart_container = QWidget()
-        chart_container_layout = QGridLayout(chart_container)
-        chart_container_layout.setContentsMargins(0, 0, 0, 0)
-        chart_container_layout.setSpacing(0)
-        chart_container_layout.addWidget(canvas, 0, 0)
-        chart_container_layout.addWidget(header_label, 0, 0, Qt.AlignLeft | Qt.AlignTop)
+        chart_container = HumanDesignBodygraph(
+            dialog, source_chart, hd_result, header_label,
+            chart_theme_colors=CHART_THEME_COLORS,
+            scan_config=self.time_sensitivity_panel._current_config() if source_chart.birthtime_unknown else None,
+            on_gate_selected=_show_popout_gate_info, on_center_selected=_show_center_info,
+        )
 
         center_splitter = QSplitter(Qt.Vertical)
         center_splitter.setChildrenCollapsible(False)

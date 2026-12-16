@@ -36,7 +36,7 @@ from ephemeraldaddy.gui.features.charts.chart_data_output import (
     ChartDataTableOutput,
     apply_chart_data_highlighter,
 )
-from ephemeraldaddy.gui.features.charts.human_design_plot import (
+from ephemeraldaddy.gui.features.popouts.human_design_plot import (
     BODYGRAPH_VERTICAL_OFFSET,
     CENTER_HALF_HEIGHT,
     CENTER_HALF_WIDTH,

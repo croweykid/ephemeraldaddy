@@ -53,7 +53,7 @@ if style_stub is not None and not hasattr(style_stub, "blend_hex_colors"):
     style_stub.blend_hex_colors = _blend_hex_colors_stub
 
 from ephemeraldaddy.core.human_design_system import HumanDesignResult
-from ephemeraldaddy.gui.features.charts.human_design_plot import draw_human_design_chart
+from ephemeraldaddy.gui.features.popouts.human_design_plot import draw_human_design_chart
 
 
 def _minimal_hd_result(*, defined_centers: frozenset[str]) -> HumanDesignResult:
