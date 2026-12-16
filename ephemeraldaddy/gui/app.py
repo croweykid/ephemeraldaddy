@@ -1152,16 +1152,7 @@ from ephemeraldaddy.analysis.human_design_reference import (
     canonicalize_hd_authority_label,
     #format_gate_line_info,
 )
-from ephemeraldaddy.gui.features.charts.human_design_plot import (
-    BODYGRAPH_VERTICAL_OFFSET,
-    CENTER_HALF_HEIGHT,
-    CENTER_HALF_WIDTH,
-    CENTER_POSITIONS,
-    GATE_PULSE_INTERVAL_MS,
-    classify_noon_gate_certainty,
-    draw_human_design_chart,
-    gate_pulse_alpha,
-)
+from ephemeraldaddy.gui.features.popouts.human_design_bodygraph import HumanDesignBodygraph
 from ephemeraldaddy.gui.features.charts.human_design_analytics_panel import (
     build_human_design_analytics_panel,
 )
@@ -37197,80 +37188,6 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
             header_font.setPointSizeF(max(1.0, header_font.pointSizeF() * 0.65))
         header_label.setFont(header_font)
 
-        figure = Figure(figsize=(7.9, 10.9))
-        canvas = FigureCanvas(figure)
-        possible_gates: set[int] = set()
-        if getattr(source_chart, "birthtime_unknown", False):
-            from ephemeraldaddy.analysis.time_sensitivity import (
-                TimeSensitivityConfig,
-                birth_date_key_for_chart,
-                compute_time_sensitivity,
-                load_time_sensitivity_result_for_chart,
-                save_time_sensitivity_result,
-            )
-
-            scan = None
-            try:
-                panel = getattr(self, "time_sensitivity_panel", None)
-                config = panel._current_config() if panel is not None else TimeSensitivityConfig()
-                uid = str(getattr(source_chart, "chart_uid", "") or "").strip()
-                scan = load_time_sensitivity_result_for_chart(source_chart, config) if uid else None
-                if (
-                    scan is None or scan.chart_uid != uid
-                    or scan.birth_date_key != birth_date_key_for_chart(source_chart)
-                    or scan.warnings
-                ):
-                    scan = compute_time_sensitivity(source_chart, config)
-                    if uid and not scan.warnings:
-                        try:
-                            save_time_sensitivity_result(scan)
-                        except Exception:
-                            logger.exception("Unable to cache Human Design time sensitivity")
-            except Exception:
-                logger.exception("Unable to determine Human Design gate certainty")
-                scan = None
-
-            possible_gates, other_possible, scan_valid = classify_noon_gate_certainty(
-                set(hd_result.active_gates), scan,
-            )
-            certainty_note = (
-                "Steady: definite | Pulsing: possible (noon)"
-                if scan_valid else "Pulsing: provisional (certainty unavailable)"
-            )
-            if other_possible:
-                certainty_note += f"\\nOther possible gates: {', '.join(map(str, sorted(other_possible)))}"
-            header_label.setText(header_label.text() + "\\n" + certainty_note)
-            header_label.setToolTip(
-                "Gate certainty is based on the existing sampled Time Sensitivity scan. "
-                "Activation colors, channels, centers and other properties are the noon snapshot. "
-                "Other possible gates are listed separately because their noon activation color is unknown."
-            )
-
-        pulsing_artists = draw_human_design_chart(
-            figure,
-            hd_result,
-            chart_theme_colors=CHART_THEME_COLORS,
-            possible_gates=possible_gates,
-        )
-        if pulsing_artists:
-            pulse_timer = QTimer(dialog)
-            pulse_timer.setInterval(GATE_PULSE_INTERVAL_MS)
-            pulse_elapsed_ms = 0
-
-            def _pulse_possible_gates() -> None:
-                nonlocal pulse_elapsed_ms
-                if not dialog.isVisible() or dialog.isMinimized():
-                    return
-                pulse_elapsed_ms += GATE_PULSE_INTERVAL_MS
-                alpha = gate_pulse_alpha(pulse_elapsed_ms)
-                for artist in pulsing_artists:
-                    artist.set_alpha(alpha)
-                canvas.draw_idle()
-
-            pulse_timer.timeout.connect(_pulse_possible_gates)
-            dialog.finished.connect(pulse_timer.stop)
-            pulse_timer.start()
-
         center_reference_by_name = {
             str(center_data.get("center", "")).strip(): center_data
             for center_data in HD_CENTERS.values()
@@ -37304,92 +37221,12 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
                 lambda: self._show_human_design_gate_line_info(int(gate), selected_line, chart_context=source_chart),
             )
 
-        def _on_bodygraph_click(event: Any) -> None:
-            if event.inaxes is None or event.xdata is None or event.ydata is None:
-                return
-            if not figure.axes or event.inaxes is not figure.axes[0]:
-                return
-            for line in event.inaxes.lines:
-                gate_segment_id = str(getattr(line, "get_gid", lambda: "")() or "")
-                if not gate_segment_id.startswith("gate-segment:"):
-                    continue
-                contains, _info = line.contains(event)
-                if not contains:
-                    continue
-                gate_text = gate_segment_id.split(":", 1)[1]
-                if not gate_text.isdigit():
-                    continue
-                _show_popout_gate_info(int(gate_text))
-                return
-            click_x = float(event.xdata)
-            click_y = float(event.ydata)
-            for center_name, (center_x, center_y) in CENTER_POSITIONS.items():
-                center_y += BODYGRAPH_VERTICAL_OFFSET
-                if (
-                    abs(click_x - center_x) <= CENTER_HALF_WIDTH
-                    and abs(click_y - center_y) <= CENTER_HALF_HEIGHT
-                ):
-                    _show_center_info(center_name)
-                    return
-
-        canvas.mpl_connect("button_press_event", _on_bodygraph_click)
-
-        hovered_gate_text: str | None = None
-
-        def _on_bodygraph_hover(event: Any) -> None:
-            nonlocal hovered_gate_text
-            if event.inaxes is None or event.x is None or event.y is None:
-                if hovered_gate_text is not None:
-                    QToolTip.hideText()
-                    hovered_gate_text = None
-                return
-            if not figure.axes or event.inaxes is not figure.axes[0]:
-                if hovered_gate_text is not None:
-                    QToolTip.hideText()
-                    hovered_gate_text = None
-                return
-            for line in event.inaxes.lines:
-                gate_segment_id = str(getattr(line, "get_gid", lambda: "")() or "")
-                if not gate_segment_id.startswith("gate-segment:"):
-                    continue
-                contains, _info = line.contains(event)
-                if not contains:
-                    continue
-                gate_text = gate_segment_id.split(":", 1)[1]
-                if not gate_text:
-                    continue
-                if hovered_gate_text == gate_text:
-                    return
-                tooltip_text = (
-                    "<div style='"
-                    "background-color:#000000;"
-                    "color:#ffffff;"
-                    "font-size:18px;"
-                    "font-weight:700;"
-                    "padding:6px 10px;"
-                    "border:1px solid #ffffff;"
-                    "border-radius:4px;'>"
-                    f"Gate {gate_text}"
-                    + (" (possible)" if int(gate_text) in possible_gates else "")
-                    + "</div>"
-                )
-                QToolTip.showText(canvas.mapToGlobal(QPoint(int(event.x), int(event.y))), tooltip_text, canvas)
-                hovered_gate_text = gate_text
-                return
-            if hovered_gate_text is not None:
-                QToolTip.hideText()
-                hovered_gate_text = None
-
-        canvas.mpl_connect("motion_notify_event", _on_bodygraph_hover)
-        canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        canvas.draw_idle()
-
-        chart_container = QWidget()
-        chart_container_layout = QGridLayout(chart_container)
-        chart_container_layout.setContentsMargins(0, 0, 0, 0)
-        chart_container_layout.setSpacing(0)
-        chart_container_layout.addWidget(canvas, 0, 0)
-        chart_container_layout.addWidget(header_label, 0, 0, Qt.AlignLeft | Qt.AlignTop)
+        chart_container = HumanDesignBodygraph(
+            dialog, source_chart, hd_result, header_label,
+            chart_theme_colors=CHART_THEME_COLORS,
+            scan_config=self.time_sensitivity_panel._current_config() if source_chart.birthtime_unknown else None,
+            on_gate_selected=_show_popout_gate_info, on_center_selected=_show_center_info,
+        )
 
         center_splitter = QSplitter(Qt.Vertical)
         center_splitter.setChildrenCollapsible(False)
