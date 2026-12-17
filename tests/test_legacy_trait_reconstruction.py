@@ -8,10 +8,11 @@ from ephemeraldaddy.analysis.legacy_trait_reconstruction import (
 )
 
 
-def row(uid, added, placeholder=False):
+def row(uid, added, placeholder=False, chart_type=None):
     result = [None] * 31
     result[1] = uid
     result[6] = added
+    result[14] = chart_type
     result[15] = placeholder
     result[30] = uid
     return result
@@ -169,3 +170,66 @@ def test_gate_line_baseline_and_solver_use_derived_pairs(monkeypatch):
     assert report["factors"][0]["target_percent"] == 100.0
     assert report["solutions"][0]["observed"] == [100.0]
     assert report["solutions"][0]["charts"] == [{"uid": "A", "name": "A"}]
+
+
+def test_historical_baseline_uses_similarity_population_eligibility():
+    rows = [
+        row("A", "2026-09-01", chart_type="Personal"),
+        row("H", "2026-09-01", chart_type="Hypothetical"),
+        row("P", "2026-09-01", True),
+        row("L", "2026-09-01", chart_type="placeholder"),
+        row("F", "2026-09-09", chart_type="Personal"),
+        row("U", "", chart_type="Personal"),
+    ]
+    candidates, unknown = historical_roster(rows, date(2026, 9, 8))
+    baseline, _ = historical_roster(rows, date(2026, 9, 8), baseline_only=True)
+    assert candidates == {"A": "A", "H": "H"}
+    assert baseline == {"A": "A"}
+    assert unknown == 1
+
+
+def test_hypothetical_candidate_does_not_change_baseline_or_target(monkeypatch):
+    pytest.importorskip("scipy.optimize")
+    from ephemeraldaddy.analysis import legacy_trait_reconstruction as engine
+    from ephemeraldaddy.core import db
+
+    monkeypatch.setattr(db, "list_charts", lambda: [
+        row("A", "2026-09-01", chart_type="Personal"),
+        row("B", "2026-09-01", chart_type="Personal"),
+        row("H", "2026-09-01", chart_type="Hypothetical"),
+    ])
+    monkeypatch.setattr(db, "load_charts_by_uids", lambda uids: {uid: uid for uid in uids})
+    monkeypatch.setattr(engine, "exported_factors",
+                        lambda profile: ([("positions", "factor", "factor", 50.0)], []))
+    monkeypatch.setattr(engine, "chart_factor_vector",
+                        lambda chart, factors: [int(chart in {"A", "H"})])
+    request = engine.ReconstructionRequest(
+        "Legacy", {}, date(2026, 9, 8), 1,
+        candidate_uids=("H",), required_uids=("H",), max_solutions=1,
+    )
+    report = engine.reconstruct(request, progress=lambda _: None, cancelled=lambda: False)
+    assert report["historical_proxy_count"] == 2
+    assert report["hypothetical_charts_excluded_from_baseline"] == 1
+    assert report["candidate_count"] == 1
+    assert report["factors"][0]["proxy_baseline_percent"] == 50.0
+    assert report["factors"][0]["target_percent"] == 100.0
+    assert report["solutions"][0]["charts"] == [{"uid": "H", "name": "H"}]
+    assert report["solutions"][0]["mean_abs_error_pp"] == 0
+
+
+def test_no_loaded_aggregable_charts_cannot_fall_back_to_hypothetical_baseline(monkeypatch):
+    pytest.importorskip("scipy.optimize")
+    from ephemeraldaddy.analysis import legacy_trait_reconstruction as engine
+    from ephemeraldaddy.core import db
+
+    monkeypatch.setattr(db, "list_charts", lambda: [
+        row("A", "2026-09-01", chart_type="Personal"),
+        row("H", "2026-09-01", chart_type="Hypothetical"),
+    ])
+    monkeypatch.setattr(db, "load_charts_by_uids", lambda uids: {"H": "H"})
+    monkeypatch.setattr(engine, "exported_factors",
+                        lambda profile: ([("positions", "factor", "factor", 0.0)], []))
+    monkeypatch.setattr(engine, "chart_factor_vector", lambda chart, factors: [1])
+    request = engine.ReconstructionRequest("Legacy", {}, date(2026, 9, 8), 1)
+    with pytest.raises(ValueError, match="No eligible historical baseline charts could be loaded"):
+        engine.reconstruct(request, progress=lambda _: None, cancelled=lambda: False)
