@@ -267,6 +267,10 @@ class TraitValidationPanel(QWidget):
         rl.addWidget(self.anti)
         self.rating = QLabel()
         rl.addWidget(self.rating)
+        self.publisher = QLabel()
+        self.publisher.setWordWrap(True)
+        self.publisher.setTextFormat(Qt.PlainText)
+        rl.addWidget(self.publisher)
         self.links = QPushButton("Link Tags…")
         self.links.clicked.connect(self._link)
         rl.addWidget(self.links)
@@ -304,7 +308,14 @@ class TraitValidationPanel(QWidget):
             return
         def load(cancelled, progress):
             from ephemeraldaddy.analysis.traits import list_traits
-            return list_traits()
+            from ephemeraldaddy.analysis.validation_history import bundled_summary_for_trait
+            traits = list_traits()
+            for trait in traits:
+                try:
+                    trait["_publisher_validation"] = bundled_summary_for_trait(trait)
+                except (OSError, ValueError, TypeError, AttributeError):
+                    trait["_publisher_validation"] = None
+            return traits
         self.status.setText("Loading Traits…")
         self.work = _Work(load)
         self.work.signals.result.connect(self._loaded, Qt.QueuedConnection)
@@ -361,6 +372,7 @@ class TraitValidationPanel(QWidget):
         # Population → Traits is also available from the All Traits roster.
         self.tools[0].setVisible(bool(self.traits))
         self.rating.setVisible(trait is not None)
+        self.publisher.hide()
         self.dashboard_button.setVisible(trait is None)
         self.dashboard_button.setEnabled(bool(self.traits))
         self.history_button.setEnabled(bool(self.traits))
@@ -379,6 +391,14 @@ class TraitValidationPanel(QWidget):
             button.setEnabled(bool(known))
         accuracy = trait.get("perceived_accuracy")
         self.rating.setText("Perceived accuracy: " + (f"{accuracy:.2f} / 5" if accuracy is not None else "Unrated"))
+        publisher = trait.get("_publisher_validation")
+        if publisher:
+            summary = publisher["summary"]
+            matches = publisher["definition_matches"]
+            self.publisher.setText("Publisher research — " + ("matching Trait definition" if matches else "earlier Trait definition")
+                + f" · {summary.get('reference_scored', 0)} documented charts scored · {summary.get('created_at', '')[:10]}."
+                + " Separate from your local validation; scoring context may differ.")
+            self.publisher.show()
         self.links.setText("Link Tag(s) to " + trait["name"])
 
     def _sample(self, anti):
