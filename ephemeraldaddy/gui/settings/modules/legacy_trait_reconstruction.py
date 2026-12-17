@@ -171,7 +171,8 @@ class LegacyTraitReconstructionDialog(QDialog):
         self.solution.clear()
         lines = [result["warning"], "", f"Trait: {result['trait']}",
                  f"Cutoff: {result['cutoff']} | sample: {result['sample_size']}",
-                 f"Historical proxy charts: {result['historical_proxy_count']:,} | candidates: {result['candidate_count']:,}",
+                 f"Historical baseline charts: {result['historical_proxy_count']:,} | candidates: {result['candidate_count']:,}",
+                 f"Loaded hypothetical charts excluded from baseline: {result['hypothetical_charts_excluded_from_baseline']:,}",
                  f"Unknown dates excluded: {result['unknown_date_count']}; missing charts: {len(result['missing_chart_uids'])}",
                  f"Factors used: {len(result['factors'])}; skipped: {len(result['skipped_factors'])}",
                  f"Search termination: {result['termination']}", ""]
