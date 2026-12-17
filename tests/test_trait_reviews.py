@@ -224,3 +224,32 @@ def test_ranking_query_does_not_invent_missing_db_norm(monkeypatch):
         rankings.RankingsPanelMixin.trait_accuracy_rankings(
             SimpleNamespace(), {"name": "T"}, lambda value: None, lambda: False,
         )
+
+
+def test_insufficient_info_round_trip_does_not_change_legacy_integer_reviews(catalog):
+    path = traits.save_trait("Custom", {"signs": {"Leo": 4}})
+    trait = next(t for t in traits.list_traits() if t["path"] == path)
+    entries = [
+        {"chart_uid": "A", "value": 5, "name": "First"},
+        {"chart_uid": "B", "value": None, "name": "Second", "insufficient_info": True},
+        {"chart_uid": "C", "value": None, "name": "Third"},
+        {"chart_uid": "D", "value": 3, "name": "Fourth"},
+    ]
+    save_trait_review(trait, chart_accuracy_rankings=entries)
+    loaded = next(t for t in traits.list_traits() if t["path"] == path)
+    assert loaded["chart_accuracy_rankings"] == entries
+    assert loaded["perceived_accuracy"] == 4.0
+    from ephemeraldaddy.analysis.trait_reviews import accuracy_rating_summary
+    assert accuracy_rating_summary(entries, excluded_chart_uids=["a"]) == (3.0, 1, 3)
+
+
+def test_conflicting_insufficient_flag_does_not_discard_valid_integer():
+    rows = normalize_accuracy_rankings([
+        {"chart_uid": "A", "value": 4, "insufficient_info": True},
+        {"chart_uid": "B", "value": None, "insufficient_info": True},
+        {"chart_uid": "C", "value": None, "insufficient_info": False},
+    ])
+    assert rows[0] == {"chart_uid": "A", "value": 4, "name": ""}
+    assert rows[1]["insufficient_info"] is True
+    assert "insufficient_info" not in rows[2]
+    assert perceived_accuracy(rows) == 4.0
