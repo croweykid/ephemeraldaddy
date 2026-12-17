@@ -1022,6 +1022,9 @@ QComboBox[loudSelection="true"]:disabled {
 """.replace("__MIDDLE_PANEL_ACCENT_COLOR__", MIDDLE_PANEL_ACCENT_COLOR)
 
 WINDOW_CHROME_MENU_STYLE = """
+QMenuBar::item {
+    background-color: transparent;
+}
 QMenu {
     background-color: __COLOR_BG_SURFACE__;
     color: __COLOR_TEXT_PRIMARY__;
@@ -1031,6 +1034,8 @@ QMenu::item {
     background-color: transparent;
     padding: 4px 12px;
 }
+QMenuBar::item:selected,
+QMenuBar::item:pressed,
 QMenu::item:selected {
     background-color: #6a532d;
     color: #fff2d8;
