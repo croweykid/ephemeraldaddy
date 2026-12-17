@@ -368,6 +368,29 @@ def _hd_activation_body_display_label(activation: HDActivation) -> str:
     return f"{side_alias} {_hd_activation_body_dignity_prefix(activation)}{activation.body}"
 
 
+def _hd_qt_click_entries(
+    line_text: str, entries: list[dict[str, object]]
+) -> list[dict[str, object]]:
+    """Convert Python code-point offsets to QTextCursor's UTF-16 units.
+
+    Build and locate tokens in Python coordinates first; only the exported
+    click metadata uses Qt coordinates. Display-cell width is independent.
+    """
+    offsets = [0]
+    for char in line_text:
+        offsets.append(offsets[-1] + (2 if ord(char) > 0xFFFF else 1))
+    return [
+        {
+            key: offsets[value]
+            if key in {"span_start", "span_end", "icon_index"}
+            and isinstance(value, int) and 0 <= value <= len(line_text)
+            else value
+            for key, value in entry.items()
+        }
+        for entry in entries
+    ]
+
+
 def _build_hd_positions_lines(
     hd_result: HumanDesignResult,
     *,
@@ -412,15 +435,18 @@ def _build_hd_positions_lines(
     for activation, body_label, sign_text, (gl_text, color_text, tone_text, base_text) in activation_rows:
         fixing_prefix = _hd_gate_line_fixing_prefix(hd_line_fixing_for_activation(activation))
         displayed_gl_text = fixing_prefix + gl_text
+        body_column = _hd_pad_display_column(body_label, body_width)
+        sign_column = f"{sign_text:<{sign_width}}"
+        degree_column = f"{activation.longitude:>8.3f}°"
         line_text = (
-            f"{_hd_pad_display_column(body_label, body_width)}  {sign_text:<{sign_width}}  {activation.longitude:>8.3f}°  "
-            f"{(displayed_gl_text):<{gl_width}}  {color_text:<{c_width}}  {tone_text:<{t_width}}  {base_text:<{b_width}}"
+            f"{body_column}  {sign_column}  {degree_column}  "
+            f"{displayed_gl_text:<{gl_width}}  {color_text:<{c_width}}  {tone_text:<{t_width}}  {base_text:<{b_width}}"
             " ⓘ"
         )
         lines.append(line_text)
         body_start = line_text.find(body_label)
         sign_start = line_text.find(sign_text, body_start + len(body_label)) if body_start != -1 else line_text.find(sign_text)
-        gl_start = line_text.find(displayed_gl_text)
+        gl_start = len(body_column) + len(sign_column) + len(degree_column) + 6
         color_start = line_text.find(color_text, gl_start + len(displayed_gl_text))
         tone_start = line_text.find(tone_text, color_start + len(color_text)) if color_start != -1 else -1
         base_start = line_text.find(base_text, tone_start + len(tone_text)) if tone_start != -1 else -1
@@ -505,7 +531,7 @@ def _build_hd_positions_lines(
                     }
                 )
         if line_entries:
-            info_map[len(lines) - 1] = line_entries
+            info_map[len(lines) - 1] = _hd_qt_click_entries(line_text, line_entries)
     return lines, info_map
 
 
@@ -541,7 +567,7 @@ def _build_hd_uncertain_time_variant_lines(
     if not rows:
         return [], {}
 
-    body_width = max(len("Body"), *(len(row[0]) for row in rows))
+    body_width = max(_hd_display_cell_width("Body"), *(_hd_display_cell_width(row[0]) for row in rows))
     sign_width = max(len("Sign"), *(len(row[1]) for row in rows))
     gl_width = max(len("G/L"), *(len(row[2]) for row in rows))
     c_width = max(len("C"), *(len(row[3]) for row in rows))
@@ -557,7 +583,7 @@ def _build_hd_uncertain_time_variant_lines(
     info_map: dict[int, list[dict[str, object]]] = {}
     for body, sign, gate_line, color, tone, base in rows:
         line_text = (
-            f"{body:<{body_width}}  {sign:<{sign_width}}  {gate_line:<{gl_width}}  "
+            f"{_hd_pad_display_column(body, body_width)}  {sign:<{sign_width}}  {gate_line:<{gl_width}}  "
             f"{color:<{c_width}}  {tone:<{t_width}}  {base:<{b_width}}"
         )
         line_index = len(lines)
@@ -622,7 +648,7 @@ def _build_hd_uncertain_time_variant_lines(
                     }
                 )
         if line_entries:
-            info_map[line_index] = line_entries
+            info_map[line_index] = _hd_qt_click_entries(line_text, line_entries)
     return lines, info_map
 
 

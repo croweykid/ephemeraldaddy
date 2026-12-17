@@ -1,15 +1,24 @@
 """Human Design gate-line fixings appear on the gate-line tokens themselves."""
 
+from dataclasses import replace
 from types import SimpleNamespace
+
+import pytest
 
 from ephemeraldaddy.analysis.human_design import (
     _build_hd_positions_lines,
+    _build_hd_uncertain_time_variant_lines,
     _hd_activation_body_display_label,
     _hd_gate_line_fixing_prefix,
     _render_clickable_gate_line_summary,
     hd_line_fixing_for_activation,
 )
 from ephemeraldaddy.core.human_design_system import HDActivation
+
+
+def _utf16_slice(text, entry):
+    encoded = text.encode("utf-16-le")
+    return encoded[2 * entry["span_start"]:2 * entry["span_end"]].decode("utf-16-le")
 
 
 def _activation(body: str, gate: int, line: int) -> HDActivation:
@@ -62,11 +71,11 @@ def test_positions_gate_line_prefixes_and_click_spans():
         ]
         assert len(gate_entries) == 1
         entry = gate_entries[0]
-        assert row[entry["span_start"]:entry["span_end"]] == "1.1"
+        assert _utf16_slice(row, entry) == "1.1"
         assert (entry["gate"], entry["line"]) == (1, 1)
         color_entries = [e for e in info_map[row_index] if e["kind"] == "hd_color"]
         assert color_entries
-        assert row[color_entries[0]["span_start"]:color_entries[0]["span_end"]] == "3"
+        assert _utf16_slice(row, color_entries[0]) == "3"
 
 
 def test_gates_and_lines_summary_prefixes_detriment_and_preserves_click_targets():
@@ -144,7 +153,7 @@ def test_body_dignities_and_hd_gate_line_fixings_are_independent():
         ]
         assert len(gate_entries) == 1
         entry = gate_entries[0]
-        assert rendered[entry["span_start"]:entry["span_end"]] == f"{gate}.{line}"
+        assert _utf16_slice(rendered, entry) == f"{gate}.{line}"
 
 
 def test_body_column_padding_accounts_for_crown_emoji_width():
@@ -158,3 +167,77 @@ def test_body_column_padding_accounts_for_crown_emoji_width():
     padded = [_hd_pad_display_column(name, width) for name in names]
     assert len({_hd_display_cell_width(value) for value in padded}) == 1
     assert _hd_display_cell_width("P. 👑Earth") == len("P. 👑Earth") + 1
+
+
+def _crowned_and_plain_position_rows():
+    # Include the same gate-line digits in the degree column to ensure the
+    # metadata describes the actual G/L column, not an earlier occurrence.
+    crowned = replace(_activation("Earth", 2, 5), longitude=47.787)
+    plain = replace(_activation("Mars", 2, 5), longitude=192.5)
+    result = SimpleNamespace(personality_activations=(crowned, plain), design_activations=())
+    rows, info_map = _build_hd_positions_lines(result)
+    return [(rows[index], entries) for index, entries in info_map.items()]
+
+
+def _crowned_uncertain_rows():
+    earth = replace(_activation("Earth", 2, 5), longitude=47.787)
+
+    def result(activation):
+        return SimpleNamespace(personality_activations=(activation,), design_activations=())
+
+    variants = (
+        result(replace(earth, longitude=29.9, gate=1, line=4, color=2, tone=1, base=3)),
+        result(earth),
+        result(earth),
+    )
+    rows, info_map = _build_hd_uncertain_time_variant_lines(result(earth), variants)
+    return [(rows[index], entries) for index, entries in info_map.items()]
+
+
+def _expected_click_token(entry, row):
+    if "icon_index" in entry:
+        return "ⓘ"
+    kind = entry["kind"]
+    if kind == "hd_position_body":
+        return row.split("  ", 1)[0]
+    if kind == "sign_keyword":
+        return entry["sign"]
+    if kind == "hd_gate_line":
+        return f'{entry["gate"]}.{entry["line"]}'
+    return str(entry[{"hd_color": "color", "hd_tone": "tone", "hd_base": "base"}[kind]])
+
+
+@pytest.mark.parametrize("build_rows", [_crowned_and_plain_position_rows, _crowned_uncertain_rows])
+def test_position_click_metadata_uses_utf16_offsets(build_rows):
+    rows = build_rows()
+    assert any("👑" in row for row, _ in rows)
+    for row, entries in rows:
+        kinds = {entry["kind"] for entry in entries}
+        assert {"sign_keyword", "hd_gate_line", "hd_color", "hd_tone", "hd_base"} <= kinds
+        for entry in entries:
+            assert _utf16_slice(row, entry) == _expected_click_token(entry, row)
+            if "icon_index" in entry:
+                assert entry["icon_index"] == entry["span_start"]
+                assert entry["icon_index"] == len(row[:row.index("ⓘ")].encode("utf-16-le")) // 2
+            elif entry["kind"] == "hd_gate_line" and "192.500" in row:
+                assert entry["span_start"] > row.index("°")
+
+
+@pytest.mark.parametrize("build_rows", [_crowned_and_plain_position_rows, _crowned_uncertain_rows])
+def test_position_click_metadata_matches_real_qtextcursor(build_rows):
+    qt_gui = pytest.importorskip("PySide6.QtGui")
+    for row, entries in build_rows():
+        document = qt_gui.QTextDocument()
+        document.setPlainText(row)
+        cursor = qt_gui.QTextCursor(document)
+        for entry in entries:
+            expected = _expected_click_token(entry, row)
+            cursor.setPosition(entry["span_start"])
+            assert cursor.positionInBlock() == entry["span_start"]
+            cursor.setPosition(entry["span_end"], qt_gui.QTextCursor.MoveMode.KeepAnchor)
+            assert cursor.positionInBlock() == entry["span_end"]
+            assert cursor.selectedText() == expected
+            # A cursor at the last character is still inside the half-open span.
+            cursor.setPosition(entry["span_end"])
+            assert cursor.movePosition(qt_gui.QTextCursor.MoveOperation.PreviousCharacter)
+            assert entry["span_start"] <= cursor.positionInBlock() < entry["span_end"]
