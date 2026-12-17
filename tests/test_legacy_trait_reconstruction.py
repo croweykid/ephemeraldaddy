@@ -80,3 +80,92 @@ def test_legacy_weights_are_deltas_and_house_factors_are_explicitly_skipped():
     ]
     assert "positions: Moon in H5" in skipped
     assert "houses: 5" in skipped
+
+
+def test_gate_line_vector_derives_pairs_from_both_activation_sides(monkeypatch):
+    from types import SimpleNamespace
+    from ephemeraldaddy.analysis import human_design
+    from ephemeraldaddy.analysis.legacy_trait_reconstruction import chart_factor_vector
+
+    # Model a freshly hydrated chart: separate gate and line lists exist,
+    # but the analytics-only gate-line attribute has never been populated.
+    chart = SimpleNamespace(positions={"Sun": 0.0},
+                            human_design_gates=[48, 16],
+                            human_design_lines=[2, 5])
+    assert not hasattr(chart, "human_design_gate_lines")
+    activation = lambda gate, line: SimpleNamespace(gate=gate, line=line)
+    result = SimpleNamespace(
+        personality_activations=[activation(48, 2), activation(48, 2)],
+        design_activations=[activation(16, 5), activation(48, 5)],
+    )
+    calls = []
+
+    def cached_result(candidate):
+        calls.append(candidate)
+        return result
+
+    monkeypatch.setattr(human_design, "_cached_human_design_result", cached_result)
+    factors = [
+        ("gate_lines", "48.2", (48, 2), 10.0),
+        ("gate_lines", "16.5", (16, 5), 10.0),
+        ("gate_lines", "48.5", (48, 5), 10.0),
+        ("gate_lines", "16.2", (16, 2), -10.0),
+    ]
+    assert chart_factor_vector(chart, factors) == [1, 1, 1, 0]
+    assert calls == [chart]
+    assert not hasattr(chart, "human_design_gate_lines")
+
+
+def test_gate_line_derivation_not_needed_for_position_only_traits(monkeypatch):
+    from types import SimpleNamespace
+    from ephemeraldaddy.analysis import human_design
+    from ephemeraldaddy.analysis.legacy_trait_reconstruction import chart_factor_vector
+
+    def unexpected_derivation(chart):
+        pytest.fail("Position-only Traits must not derive Human Design activations")
+
+    monkeypatch.setattr(human_design, "get_active_human_design_gates_and_lines",
+                        unexpected_derivation)
+    chart = SimpleNamespace(positions={"Sun": 0.0})
+    assert chart_factor_vector(chart, [("positions", "Sun in Aries",
+                                        ("Sun", "Aries"), 10.0)]) == [1]
+
+
+def test_gate_line_baseline_and_solver_use_derived_pairs(monkeypatch):
+    pytest.importorskip("scipy.optimize")
+    from types import SimpleNamespace
+    from ephemeraldaddy.analysis import human_design
+    from ephemeraldaddy.analysis.legacy_trait_reconstruction import (
+        ReconstructionRequest, reconstruct,
+    )
+    from ephemeraldaddy.core import db
+
+    charts = {
+        "A": SimpleNamespace(positions={"Sun": 0.0}, human_design_gates=[48],
+                             human_design_lines=[2]),
+        "B": SimpleNamespace(positions={"Sun": 0.0}, human_design_gates=[48],
+                             human_design_lines=[5]),
+    }
+
+    def cached_result(chart):
+        line = chart.human_design_lines[0]
+        return SimpleNamespace(
+            personality_activations=[SimpleNamespace(gate=48, line=line)],
+            design_activations=[],
+        )
+
+    monkeypatch.setattr(human_design, "_cached_human_design_result", cached_result)
+    monkeypatch.setattr(db, "list_charts", lambda: [
+        row("A", "2026-09-01"), row("B", "2026-09-02"),
+    ])
+    monkeypatch.setattr(db, "load_charts_by_uids",
+                        lambda uids: {uid: charts[uid] for uid in uids})
+    request = ReconstructionRequest(
+        "Legacy", {"gate_lines": {"48.2": 50}}, date(2026, 9, 8), 1,
+        max_solutions=1,
+    )
+    report = reconstruct(request, progress=lambda message: None, cancelled=lambda: False)
+    assert report["factors"][0]["proxy_baseline_percent"] == 50.0
+    assert report["factors"][0]["target_percent"] == 100.0
+    assert report["solutions"][0]["observed"] == [100.0]
+    assert report["solutions"][0]["charts"] == [{"uid": "A", "name": "A"}]
