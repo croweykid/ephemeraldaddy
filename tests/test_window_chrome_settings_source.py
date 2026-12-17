@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 
 
 SOURCE_PATH = Path("ephemeraldaddy/gui/window_chrome.py")
@@ -117,3 +118,31 @@ def test_top_level_windows_supply_explicit_chrome_commands():
     assert "open_settings=self._open_settings_from_chart_editor" in source
     assert "open_rectification_engine=self.on_retcon_engine" in source
     assert "self._get_or_create_manage_charts_dialog().open_settings()" in source
+
+
+def test_parent_menu_highlight_matches_dropdown_selection():
+    style_source = Path("ephemeraldaddy/gui/style.py").read_text()
+    menu_style = style_source.split('WINDOW_CHROME_MENU_STYLE = """', 1)[1].split('"""', 1)[0]
+    rules = {
+        selector.strip(): dict(
+            (key.strip(), value.strip())
+            for key, value in (part.split(":", 1) for part in body.split(";") if part.strip())
+        )
+        for selectors, body in re.findall(r"([^{}]+)\{([^{}]+)\}", menu_style)
+        for selector in selectors.split(",")
+    }
+
+    expected = {"background-color": "#6a532d", "color": "#fff2d8"}
+    assert rules["QMenu::item:selected"] == expected
+    assert rules["QMenuBar::item:selected"] == expected
+    assert rules["QMenuBar::item:pressed"] == expected
+    assert rules["QMenuBar::item"]["background-color"] == "transparent"
+
+
+def test_both_window_chrome_builders_use_shared_menu_bar_style():
+    source = SOURCE_PATH.read_text()
+    main_start = source.index("def configure_main_window_chrome")
+    manage_start = source.index("def configure_manage_dialog_chrome")
+
+    assert "menu_bar.setStyleSheet(WINDOW_CHROME_MENU_STYLE)" in source[main_start:manage_start]
+    assert "menu_bar.setStyleSheet(WINDOW_CHROME_MENU_STYLE)" in source[manage_start:]
