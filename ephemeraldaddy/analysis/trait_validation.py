@@ -155,6 +155,20 @@ def percentiles(scores):
     return result
 
 
+def enrichment_probability(population, positive, selected, observed):
+    """One-sided hypergeometric upper tail for a fixed reference set."""
+    if not population or not positive or not selected:
+        return None
+    def log_choose(n, k):
+        return math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+    lo = max(observed, 0, selected - (population - positive))
+    hi = min(positive, selected)
+    denominator = log_choose(population, selected)
+    return min(1.0, math.fsum(math.exp(log_choose(positive, x)
+        + log_choose(population - positive, selected - x) - denominator)
+        for x in range(lo, hi + 1)))
+
+
 def retrieval_metrics(ranks, reference, thresholds=(1, 5, 10, 20, 30, 50)):
     """Use inclusive whole tie groups; report actual chance threshold size."""
     present = set(ranks) & set(reference)
@@ -166,7 +180,8 @@ def retrieval_metrics(ranks, reference, thresholds=(1, 5, 10, 20, 30, 50)):
         out.append({"threshold": threshold, "top_count": len(top),
                     "observed": observed, "expected": expected,
                     "retrieval_percent": 100 * observed / len(present) if present else None,
-                    "times_chance": observed / expected if expected else None})
+                    "times_chance": observed / expected if expected else None,
+                    "enrichment_p": enrichment_probability(len(ranks), len(present), len(top), observed)})
     return out
 
 
@@ -245,6 +260,7 @@ def run_validation(trait, *, kind, collections=(), minimum=20, outside=False,
               "scored_uids": sorted(scores), "prediction_scores": scores,
               "norm_snapshot_id": str(snapshot.get("snapshot_id") or ""),
               "linked_tags": links, "reference_uids": sorted(reference),
+              "anti_reference_uids": sorted(linked_population(rows, links["anti"], "any")),
               "sample_uids": sorted(original), "antisample_uids": sorted(anti),
               "minimum": minimum}
     if kind == "retrieval":
