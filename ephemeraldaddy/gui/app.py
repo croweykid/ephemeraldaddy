@@ -587,7 +587,7 @@ from ephemeraldaddy.gui.features.similarities.settings import (
     similarity_calculator_settings_defaults as _similarity_calculator_settings_defaults,
 )
 from ephemeraldaddy.core.body_identity import canonicalize_semantic_body_name
-from ephemeraldaddy.core.lilith_mode import configure_lilith_mode, current_lilith_mode
+from ephemeraldaddy.core.lilith_mode import configure_lilith_mode, current_lilith_mode, lilith_is_eligible
 from ephemeraldaddy.core.ephemeris import (
     LILITH_CALCULATION_MEAN,
     LILITH_CALCULATION_TRUE,
@@ -6946,18 +6946,10 @@ class ManageChartsDialog(
 
         nakshatra_counts: dict[str, int] = {}
         for chart in charts:
-            weighted_counts: dict[str, int] = {}
-            use_houses = _chart_uses_houses(chart)
-            for body in PLANET_ORDER:
-                if not use_houses and body in {"AS", "MC", "DS", "IC"}:
-                    continue
-                lon = chart.positions.get(body)
-                if lon is None:
-                    continue
-                nakshatra = _get_chart_nakshatra(chart, body, lon)
-                weighted_counts[nakshatra] = weighted_counts.get(nakshatra, 0) + (
-                    NATAL_WEIGHT.get(body, 1)
-                )
+            weighted_counts = {
+                name: count for name, count in _calculate_nakshatra_prevalence_counts(chart).items()
+                if count > 0
+            }
 
             if not weighted_counts:
                 continue
@@ -7158,15 +7150,10 @@ class ManageChartsDialog(
                 weights = _calculate_mode_weights(chart)
                 include = label.lower() in set(_dominant_mode_labels_from_weights(weights))
             elif section_title == "Dominant nakshatras in common":
-                weighted_counts: dict[str, int] = {}
-                for body in PLANET_ORDER:
-                    if not use_houses and body in {"AS", "MC", "DS", "IC"}:
-                        continue
-                    lon = chart.positions.get(body)
-                    if lon is None:
-                        continue
-                    nak = _get_chart_nakshatra(chart, body, lon)
-                    weighted_counts[nak] = weighted_counts.get(nak, 0) + NATAL_WEIGHT.get(body, 1)
+                weighted_counts = {
+                    name: count for name, count in _calculate_nakshatra_prevalence_counts(chart).items()
+                    if count > 0
+                }
                 top_three = {
                     name
                     for name, _weight in sorted(weighted_counts.items(), key=lambda item: item[1], reverse=True)[:3]
@@ -8117,16 +8104,10 @@ class ManageChartsDialog(
             chart = self._get_chart_for_filter(chart_id)
             if chart is None:
                 continue
-            use_houses = _chart_uses_houses(chart)
-            for body in PLANET_ORDER:
-                if not use_houses and body in {"AS", "MC", "DS", "IC"}:
-                    continue
-                if body not in chart.positions:
-                    continue
-                lon = chart.positions[body]
-                sign = _sign_for_longitude(lon)
-                totals[sign] += 1
-                total_count += 1
+            counts = _calculate_sign_prevalence_counts(chart)
+            for sign, count in counts.items():
+                totals[sign] += count
+                total_count += count
 
         if total_count:
             return {sign: totals[sign] / total_count for sign in ZODIAC_NAMES}
@@ -8537,14 +8518,9 @@ class ManageChartsDialog(
 
         if compute_sign_metrics:
             use_houses = _chart_uses_houses(chart)
-            for body in PLANET_ORDER:
-                if not use_houses and body in {"AS", "MC", "DS", "IC"}:
-                    continue
-                if body not in chart.positions:
-                    continue
-                sign = _sign_for_longitude(chart.positions[body])
-                snapshot["sign_totals"][sign] += 1
-                snapshot["sign_total_count"] += 1
+            for sign, count in _calculate_sign_prevalence_counts(chart).items():
+                snapshot["sign_totals"][sign] += count
+                snapshot["sign_total_count"] += count
 
             house_prevalence_counts = _calculate_house_prevalence_counts(chart)
             for house_num in range(1, 13):
@@ -34865,6 +34841,7 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
         # Recompute both scores and their derived role classifications under
         # the new mode. Older in-flight workers are rejected by signature.
         chart._planet_dynamics_scores_signature = None
+        chart._planet_dynamics_lilith_mode = None
         chart._body_dynamics_roles_lilith_mode = None
         if hasattr(chart, "dominant_mode"):
             chart.dominant_mode = None
@@ -36012,7 +35989,7 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
             return
         request_id = uuid.uuid4().hex
         thread = QThread(self)
-        worker = PlanetDynamicsWorker(request_id, signature, copy.deepcopy(chart))
+        worker = PlanetDynamicsWorker(request_id, signature, copy.deepcopy(chart), lilith_mode=signature[0])
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         planet_dynamics_ui_relay = PlanetDynamicsUiRelay(

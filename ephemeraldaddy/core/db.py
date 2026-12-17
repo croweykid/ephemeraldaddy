@@ -2665,6 +2665,24 @@ def _serialize_weight_map(weights: Optional[dict[str, float]]) -> Optional[str]:
         return None
     return json.dumps(weights, sort_keys=True)
 
+def _serialize_dominance_weight_map(weights: Optional[dict[str, float]]) -> Optional[str]:
+    if not weights:
+        return None
+    return json.dumps({**weights, "__lilith_mode": current_lilith_mode()}, sort_keys=True)
+
+
+def _parse_dominance_weight_map(value: Optional[str]) -> dict[str, float]:
+    if not value:
+        return {}
+    try:
+        payload = json.loads(value)
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(payload, dict) or payload.get("__lilith_mode") != current_lilith_mode():
+        return {}
+    return _parse_weight_map(value)
+
+
 def _parse_weight_map(value: Optional[str]) -> dict[str, float]:
     if not value:
         return {}
@@ -4419,27 +4437,27 @@ def save_chart(
                 int(bool(getattr(chart, "rectification_range_used", False))),
                 getattr(chart, "rectification_range_start_minute", None),
                 getattr(chart, "rectification_range_end_minute", None),
-                _serialize_weight_map(
+                _serialize_dominance_weight_map(
                     dominant_sign_weights
                     if dominant_sign_weights is not None
                     else getattr(chart, "dominant_sign_weights", None)
                 ),
-                _serialize_weight_map(
+                _serialize_dominance_weight_map(
                     dominant_planet_weights
                     if dominant_planet_weights is not None
                     else getattr(chart, "dominant_planet_weights", None)
                 ),
-                _serialize_weight_map(
+                _serialize_dominance_weight_map(
                     dominant_nakshatra_weights
                     if dominant_nakshatra_weights is not None
                     else getattr(chart, "dominant_nakshatra_weights", None)
                 ),
-                _serialize_weight_map(getattr(chart, "dominant_element_weights", None)),
+                _serialize_dominance_weight_map(getattr(chart, "dominant_element_weights", None)),
                 _serialize_weight_map(getattr(chart, "enneagram_type_weights", None)),
                 getattr(chart, "dominant_enneagram_type", None),
                 _serialize_int_list(getattr(chart, "top_three_enneagram_types", None)),
                 getattr(chart, "dominant_mode", None),
-                _serialize_weight_map(getattr(chart, "modal_distribution", None)),
+                _serialize_dominance_weight_map(getattr(chart, "modal_distribution", None)),
                 _serialize_body_dynamics_roles(body_dynamics_roles),
                 _serialize_int_list(getattr(chart, "human_design_gates", None)),
                 _serialize_int_list(getattr(chart, "human_design_lines", None)),
@@ -4796,27 +4814,27 @@ def update_chart(
                 int(bool(getattr(chart, "rectification_range_used", False))),
                 getattr(chart, "rectification_range_start_minute", None),
                 getattr(chart, "rectification_range_end_minute", None),
-                _serialize_weight_map(
+                _serialize_dominance_weight_map(
                     dominant_sign_weights
                     if dominant_sign_weights is not None
                     else getattr(chart, "dominant_sign_weights", None)
                 ),
-                _serialize_weight_map(
+                _serialize_dominance_weight_map(
                     dominant_planet_weights
                     if dominant_planet_weights is not None
                     else getattr(chart, "dominant_planet_weights", None)
                 ),
-                _serialize_weight_map(
+                _serialize_dominance_weight_map(
                     dominant_nakshatra_weights
                     if dominant_nakshatra_weights is not None
                     else getattr(chart, "dominant_nakshatra_weights", None)
                 ),
-                _serialize_weight_map(getattr(chart, "dominant_element_weights", None)),
+                _serialize_dominance_weight_map(getattr(chart, "dominant_element_weights", None)),
                 _serialize_weight_map(getattr(chart, "enneagram_type_weights", None)),
                 getattr(chart, "dominant_enneagram_type", None),
                 _serialize_int_list(getattr(chart, "top_three_enneagram_types", None)),
                 getattr(chart, "dominant_mode", None),
-                _serialize_weight_map(getattr(chart, "modal_distribution", None)),
+                _serialize_dominance_weight_map(getattr(chart, "modal_distribution", None)),
                 _serialize_body_dynamics_roles(body_dynamics_roles),
                 _serialize_int_list(getattr(chart, "human_design_gates", None)),
                 _serialize_int_list(getattr(chart, "human_design_lines", None)),
@@ -6614,15 +6632,15 @@ def _chart_from_row(chart_id: int, row):
             else None
         )
         placeholder.use_birth_time_data = chart_uses_houses(placeholder)
-        placeholder.dominant_sign_weights = _parse_weight_map(dominant_sign_weights)
-        placeholder.dominant_planet_weights = _parse_weight_map(dominant_planet_weights)
-        placeholder.dominant_nakshatra_weights = _parse_weight_map(dominant_nakshatra_weights)
-        placeholder.dominant_element_weights = _parse_weight_map(dominant_element_weights)
+        placeholder.dominant_sign_weights = _parse_dominance_weight_map(dominant_sign_weights)
+        placeholder.dominant_planet_weights = _parse_dominance_weight_map(dominant_planet_weights)
+        placeholder.dominant_nakshatra_weights = _parse_dominance_weight_map(dominant_nakshatra_weights)
+        placeholder.dominant_element_weights = _parse_dominance_weight_map(dominant_element_weights)
         placeholder.enneagram_type_weights = _parse_weight_map(enneagram_type_weights)
         placeholder.dominant_enneagram_type = int(dominant_enneagram_type) if dominant_enneagram_type is not None else None
         placeholder.top_three_enneagram_types = _parse_int_list(top_three_enneagram_types)
         placeholder.dominant_mode = str(dominant_mode).strip() if dominant_mode else None
-        placeholder.modal_distribution = _parse_weight_map(modal_distribution)
+        placeholder.modal_distribution = _parse_dominance_weight_map(modal_distribution)
         placeholder.body_dynamics_roles = _parse_body_dynamics_roles(body_dynamics_roles)
         placeholder._body_dynamics_roles_lilith_mode = _body_dynamics_roles_mode_from_payload(body_dynamics_roles)
         placeholder.human_design_gates = _parse_int_list(human_design_gates)
@@ -6789,15 +6807,15 @@ def _chart_from_row(chart_id: int, row):
         if rectification_range_end_minute is not None
         else None
     )
-    chart.dominant_sign_weights = _parse_weight_map(dominant_sign_weights)
-    chart.dominant_planet_weights = _parse_weight_map(dominant_planet_weights)
-    chart.dominant_nakshatra_weights = _parse_weight_map(dominant_nakshatra_weights)
-    chart.dominant_element_weights = _parse_weight_map(dominant_element_weights)
+    chart.dominant_sign_weights = _parse_dominance_weight_map(dominant_sign_weights)
+    chart.dominant_planet_weights = _parse_dominance_weight_map(dominant_planet_weights)
+    chart.dominant_nakshatra_weights = _parse_dominance_weight_map(dominant_nakshatra_weights)
+    chart.dominant_element_weights = _parse_dominance_weight_map(dominant_element_weights)
     chart.enneagram_type_weights = _parse_weight_map(enneagram_type_weights)
     chart.dominant_enneagram_type = int(dominant_enneagram_type) if dominant_enneagram_type is not None else None
     chart.top_three_enneagram_types = _parse_int_list(top_three_enneagram_types)
     chart.dominant_mode = str(dominant_mode).strip() if dominant_mode else None
-    chart.modal_distribution = _parse_weight_map(modal_distribution)
+    chart.modal_distribution = _parse_dominance_weight_map(modal_distribution)
     chart.body_dynamics_roles = _parse_body_dynamics_roles(body_dynamics_roles)
     chart._body_dynamics_roles_lilith_mode = _body_dynamics_roles_mode_from_payload(body_dynamics_roles)
     chart.human_design_gates = _parse_int_list(human_design_gates)
@@ -7193,7 +7211,7 @@ def load_dominant_sign_weights(
     rows = cur.fetchall()
     conn.close()
     return {
-        int(row[0]): _parse_weight_map(row[1])
+        int(row[0]): _parse_dominance_weight_map(row[1])
         for row in rows
     }
 
@@ -7211,7 +7229,7 @@ def update_chart_dominant_sign_weights(
             WHERE id = ?
             """,
             (
-                _serialize_weight_map(dominant_sign_weights),
+                _serialize_dominance_weight_map(dominant_sign_weights),
                 chart_id,
             ),
         )

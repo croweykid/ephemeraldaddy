@@ -48,3 +48,14 @@ def test_single_apogee_projection(mode, unknown):
 def test_legacy_identity_is_permanent(alias):
     assert canonicalize_semantic_body_name(alias) == "Osculating Lilith"
     assert canonicalize_semantic_body_name("Mean Lilith") == "Mean Lilith"
+
+
+def test_prediction_context_token_tracks_mode_without_remapping_explicit_identity():
+    from ephemeraldaddy.analysis.prediction_context import _chart_context_token
+    from ephemeraldaddy.analysis.weighted_chart_predictor import normalize_factor_value
+    candidate = chart()
+    assert _chart_context_token(candidate, lilith_mode="Mean Lilith") != _chart_context_token(
+        candidate, lilith_mode="Osculating Lilith")
+    assert normalize_factor_value("Lilith") == "Osculating Lilith"
+    assert normalize_factor_value("Llilith") == "Osculating Lilith"
+    assert normalize_factor_value("Mean Lilith") == "Mean Lilith"

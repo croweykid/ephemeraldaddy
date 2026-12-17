@@ -103,25 +103,25 @@ def house_for_longitude(cusps: list[float] | None, lon: float) -> int | None:
 
 
 def calculate_dominant_sign_weights(chart: Any) -> Mapping[str, float]:
-    from ephemeraldaddy.gui.features.charts.metrics import calculate_dominant_sign_weights as _calculate
+    from ephemeraldaddy.core.chart_metrics import calculate_dominant_sign_weights as _calculate
 
     return _calculate(chart)
 
 
 def calculate_dominant_planet_weights(chart: Any) -> Mapping[str, float]:
-    from ephemeraldaddy.gui.features.charts.metrics import calculate_dominant_planet_weights as _calculate
+    from ephemeraldaddy.core.chart_metrics import calculate_dominant_planet_weights as _calculate
 
     return _calculate(chart)
 
 
 def calculate_dominant_house_weights(chart: Any) -> Mapping[int, float]:
-    from ephemeraldaddy.gui.features.charts.metrics import calculate_dominant_house_weights as _calculate
+    from ephemeraldaddy.core.chart_metrics import calculate_dominant_house_weights as _calculate
 
     return _calculate(chart)
 
 
 def calculate_dominant_nakshatra_weights(chart: Any) -> Mapping[str, float]:
-    from ephemeraldaddy.gui.features.charts.metrics import calculate_dominant_nakshatra_weights as _calculate
+    from ephemeraldaddy.core.chart_metrics import calculate_dominant_nakshatra_weights as _calculate
 
     return _calculate(chart)
 

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, MutableMapping
 
 from ephemeraldaddy.core.aspects import find_aspects
+from ephemeraldaddy.core.lilith_mode import resolve_lilith_mode
 from ephemeraldaddy.core.chart import (
     apply_time_specific_metadata_policy,
     chart_uses_houses,
@@ -71,11 +72,12 @@ def prediction_profile_signature(profile: Mapping[str, Any] | None) -> str:
     return _stable_payload_hash(profile if isinstance(profile, Mapping) else {})
 
 
-def _chart_context_token(chart: Any) -> str:
+def _chart_context_token(chart: Any, *, lilith_mode: str | None = None) -> str:
     positions = getattr(chart, "positions", None) or {}
     aspects = getattr(chart, "aspects", None) or []
     houses = getattr(chart, "houses", None) or []
     payload = {
+        "lilith_mode": resolve_lilith_mode(lilith_mode),
         "dt": getattr(chart, "dt", None),
         "dt_local": getattr(chart, "dt_local", None),
         "lat": getattr(chart, "lat", None),
@@ -135,28 +137,28 @@ def _birth_time_policy(chart: Any) -> tuple[str, tuple[int, int] | None]:
     return "exact_time", None
 
 
-def _default_sign_weight_calculator() -> WeightCalculator:
+def _default_sign_weight_calculator(lilith_mode: str) -> WeightCalculator:
     from ephemeraldaddy.core.chart_metrics import calculate_dominant_sign_weights
 
-    return calculate_dominant_sign_weights
+    return lambda chart: calculate_dominant_sign_weights(chart, lilith_mode=lilith_mode)
 
 
-def _default_body_weight_calculator() -> WeightCalculator:
+def _default_body_weight_calculator(lilith_mode: str) -> WeightCalculator:
     from ephemeraldaddy.core.chart_metrics import calculate_dominant_planet_weights
 
-    return calculate_dominant_planet_weights
+    return lambda chart: calculate_dominant_planet_weights(chart, lilith_mode=lilith_mode)
 
 
-def _default_house_weight_calculator() -> WeightCalculator:
+def _default_house_weight_calculator(lilith_mode: str) -> WeightCalculator:
     from ephemeraldaddy.core.chart_metrics import calculate_dominant_house_weights
 
-    return calculate_dominant_house_weights
+    return lambda chart: calculate_dominant_house_weights(chart, lilith_mode=lilith_mode)
 
 
-def _default_nakshatra_weight_calculator() -> WeightCalculator:
+def _default_nakshatra_weight_calculator(lilith_mode: str) -> WeightCalculator:
     from ephemeraldaddy.core.chart_metrics import calculate_dominant_nakshatra_weights
 
-    return calculate_dominant_nakshatra_weights
+    return lambda chart: calculate_dominant_nakshatra_weights(chart, lilith_mode=lilith_mode)
 
 
 def build_effective_prediction_context(
@@ -168,6 +170,7 @@ def build_effective_prediction_context(
     calculate_nakshatra_weights: WeightCalculator | None = None,
     uses_houses: UsesHouses = chart_uses_houses,
     force_rebuild: bool = False,
+    lilith_mode: str | None = None,
 ) -> EffectivePredictionContext:
     """Resolve the active birth-time policy and freshly derive scoring inputs.
 
@@ -175,7 +178,8 @@ def build_effective_prediction_context(
     policy is applied to a copy, so prediction refreshes cannot mutate the live
     Chart View object. Dominance/HD caches are cleared before derivation.
     """
-    source_token = _chart_context_token(chart)
+    lilith_mode = resolve_lilith_mode(lilith_mode)
+    source_token = _chart_context_token(chart, lilith_mode=lilith_mode)
     has_context_overrides = (
         calculate_sign_weights is not None
         or calculate_body_weights is not None
@@ -196,16 +200,16 @@ def build_effective_prediction_context(
     # This keeps dependency injection usable in headless analysis/test contexts.
     sign_calculator = calculate_sign_weights
     if sign_calculator is None:
-        sign_calculator = _default_sign_weight_calculator()
+        sign_calculator = _default_sign_weight_calculator(lilith_mode)
     body_calculator = calculate_body_weights
     if body_calculator is None:
-        body_calculator = _default_body_weight_calculator()
+        body_calculator = _default_body_weight_calculator(lilith_mode)
     house_calculator = calculate_house_weights
     if use_houses and house_calculator is None:
-        house_calculator = _default_house_weight_calculator()
+        house_calculator = _default_house_weight_calculator(lilith_mode)
     nakshatra_calculator = calculate_nakshatra_weights
     if nakshatra_calculator is None:
-        nakshatra_calculator = _default_nakshatra_weight_calculator()
+        nakshatra_calculator = _default_nakshatra_weight_calculator(lilith_mode)
 
     # Unknown-time/range policy can replace planetary positions without rebuilding
     # natal aspects. Rebuild them here from the resolved effective positions so

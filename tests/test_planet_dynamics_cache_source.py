@@ -26,12 +26,12 @@ def test_planet_dynamics_prepare_uses_background_worker_payload():
     ).read_text()
     assert "class _PlanetDynamicsWorker(QObject)" not in source
     assert "class PlanetDynamicsWorker(QObject)" in worker_source
-    assert "calculate_planet_dynamics_scores(self._chart)" in worker_source
+    assert "calculate_planet_dynamics_scores(self._chart, lilith_mode=self._lilith_mode)" in worker_source
     # assert "class _PlanetDynamicsWorker(QObject)" in source
     # worker_source = source.split("class _PlanetDynamicsWorker", 1)[1].split(
     #     "class _ComboItemColorDelegate", 1
     # )[0]
-    # assert "_calculate_planet_dynamics_scores(self._chart)" in worker_source
+    # assert "_calculate_planet_dynamics_scores(self._chart, lilith_mode=self._lilith_mode)" in worker_source
     assert "finished = Signal(str, tuple, object)" in worker_source
     assert "failed = Signal(str, tuple, str)" in worker_source
     interruption_check = (
@@ -40,7 +40,7 @@ def test_planet_dynamics_prepare_uses_background_worker_payload():
     )
     assert interruption_check in worker_source
     assert worker_source.index(interruption_check) < worker_source.index(
-        "calculate_planet_dynamics_scores(self._chart)"
+        "calculate_planet_dynamics_scores(self._chart, lilith_mode=self._lilith_mode)"
     )
     assert "self.failed.emit(self._request_id, self._signature, str(exc))" in worker_source
 
@@ -48,7 +48,7 @@ def test_planet_dynamics_prepare_uses_background_worker_payload():
         "def _forget_planet_dynamics_worker_job", 1
     )[0]
     assert "QThread(self)" in precompute_source
-    assert "PlanetDynamicsWorker(request_id, signature, copy.deepcopy(chart))" in precompute_source
+    assert "PlanetDynamicsWorker(request_id, signature, copy.deepcopy(chart), lilith_mode=signature[0])" in precompute_source
     assert "copy.deepcopy(chart)" in precompute_source
     assert "thread.started.connect(worker.run)" in precompute_source
     assert "self._planet_dynamics_pending_signatures.add(signature)" in precompute_source

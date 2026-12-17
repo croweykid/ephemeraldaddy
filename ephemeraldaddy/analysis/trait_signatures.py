@@ -38,4 +38,10 @@ def chart_prediction_signature(chart: Any) -> str:
     from ephemeraldaddy.core.chart_data_fields import astro_data_recalculation_token
     from ephemeraldaddy.core.chart import chart_uses_houses
 
-    return stable_hash(astro_data_recalculation_token(chart, chart_uses_houses_value=bool(chart_uses_houses(chart))))
+    from ephemeraldaddy.core.lilith_mode import current_lilith_mode
+
+    return stable_hash({
+        "astro_data": astro_data_recalculation_token(chart, chart_uses_houses_value=bool(chart_uses_houses(chart))),
+        "aggregate_scoring_version": 2,
+        "lilith_mode": current_lilith_mode(),
+    })
