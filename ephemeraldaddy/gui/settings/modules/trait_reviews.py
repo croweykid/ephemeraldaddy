@@ -9,16 +9,20 @@ from typing import Any
 from PySide6.QtCore import QRegularExpression, QThread, Qt, Signal, Slot
 from PySide6.QtGui import QRegularExpressionValidator
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QGridLayout, QLabel, QLayout, QLineEdit, QMessageBox,
+    QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QLabel, QLayout, QLineEdit, QMessageBox,
     QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from ephemeraldaddy.analysis.trait_reviews import (
-    ACCURACY_LABELS, normalize_accuracy_rankings, perceived_accuracy,
+    ACCURACY_LABELS, accuracy_rating_summary, normalize_accuracy_rankings,
 )
 from ephemeraldaddy.analysis.traits import _TRAIT_SCORE_CATEGORIES, _json_safe_trait_value
 from ephemeraldaddy.core import db
 from ephemeraldaddy.gui.features.charts.trait_sample_markers import chart_name_with_trait_sample_markers
+
+from ephemeraldaddy.gui.features.similarities.cohort_metadata import (
+    antisample_uids_for_profile, normalize_chart_uid, sample_uids_for_profile,
+)
 
 RankingQuery = Callable[[Callable[[float], None], Callable[[], bool]], list[dict[str, Any]]]
 
@@ -99,16 +103,31 @@ class RateAccuracyDialog(QDialog):
         self._entries = normalize_accuracy_rankings(entries)
         self._save = save
         self._trait_profile = dict(trait_profile or {})
+        # Only a known positive source cohort makes out-of-sample membership
+        # verifiable. Exclude any imported antithesis training samples too.
+        positive_uids = {
+            normalized
+            for uid in sample_uids_for_profile(self._trait_profile)
+            if (normalized := normalize_chart_uid(uid))
+        }
+        self._has_sample_provenance = bool(positive_uids)
+        self._source_sample_uids = positive_uids | {
+            normalized
+            for uid in antisample_uids_for_profile(self._trait_profile)
+            if (normalized := normalize_chart_uid(uid))
+        }
         self._chart_details: dict[str, dict[str, Any]] = {}
         self._ready = bool(self._entries)
         self._pending_result: int | None = None
         self._thread: QThread | None = None
         self._labels: dict[str, QLabel] = {}
         self.inputs: dict[str, QLineEdit] = {}
+        self.insufficient_checks: dict[str, QCheckBox] = {}
         layout = QVBoxLayout(self)
         help_label = QLabel(
             "Rate how well this trait fits each chart, or leave it blank. "
-            "The average uses rated charts only. Closing this window saves your ratings.\n"
+            "The average uses rated charts only. Check Insufficient info when you cannot assess. "
+            "Closing this window saves your ratings.\n"
             "1 = useless · 2 = pretty inaccurate · 3 = mixed results · "
             "4 = mostly accurate · 5 = very accurate\n"
             "Gray italic names are saved predictions outside the current top 40.\n"
@@ -121,6 +140,15 @@ class RateAccuracyDialog(QDialog):
         layout.addWidget(self.status_label)
         self.average_label = QLabel()
         layout.addWidget(self.average_label)
+        self.out_of_sample_label = QLabel()
+        self.out_of_sample_label.setAccessibleName("Out-of-sample perceived accuracy")
+        self.out_of_sample_label.setToolTip(
+            "Average rating of predictions outside the Trait source samples. "
+            "Uses the same saved review cohort as perceived accuracy, which may "
+            "include prior predictions outside the current top 40."
+        )
+        self.out_of_sample_label.setVisible(self._has_sample_provenance)
+        layout.addWidget(self.out_of_sample_label)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
@@ -164,10 +192,19 @@ class RateAccuracyDialog(QDialog):
             field.setToolTip("Enter 1–5, or clear to leave unrated")
             field.setText("" if entry["value"] is None else str(entry["value"]))
             field.textChanged.connect(lambda text, entry=entry: self._rating_changed(entry, text))
+            insufficient = QCheckBox("Insufficient info", self._rows_widget)
+            insufficient.setAccessibleName(f"Insufficient information for {label.text()}")
+            insufficient.setChecked(entry.get("insufficient_info") is True)
+            field.setEnabled(not insufficient.isChecked())
+            insufficient.toggled.connect(
+                lambda checked, entry=entry, field=field: self._insufficient_changed(entry, field, checked)
+            )
             self._rows_layout.addWidget(field, row_index, 0)
             self._rows_layout.addWidget(label, row_index, 1)
+            self._rows_layout.addWidget(insufficient, row_index, 2)
             self._labels[uid] = label
             self.inputs[uid] = field
+            self.insufficient_checks[uid] = insufficient
         self._update_average()
 
     def _display_name(self, entry: Mapping[str, Any]) -> str:
@@ -193,19 +230,55 @@ class RateAccuracyDialog(QDialog):
                 entry["name"] = details[uid]["name"]
                 self._labels[uid].setText(self._display_name(entry))
                 self.inputs[uid].setAccessibleName(f"Accuracy rating for {self._labels[uid].text()}")
+                self.insufficient_checks[uid].setAccessibleName(
+                    f"Insufficient information for {self._labels[uid].text()}"
+                )
 
     def _rating_changed(self, entry: dict[str, Any], text: str) -> None:
         entry["value"] = int(text) if text in {"1", "2", "3", "4", "5"} else None
+        if entry["value"] is not None:
+            entry.pop("insufficient_info", None)
+        self._update_average()
+
+    def _insufficient_changed(self, entry: dict[str, Any], field: QLineEdit, checked: bool) -> None:
+        if checked:
+            field.clear()
+            entry["value"] = None
+            entry["insufficient_info"] = True
+        else:
+            entry.pop("insufficient_info", None)
+        field.setEnabled(not checked)
         self._update_average()
 
     def _update_average(self) -> None:
-        average = perceived_accuracy(self._entries)
-        count = sum(entry["value"] is not None for entry in self._entries)
+        average, count, _ = accuracy_rating_summary(self._entries)
         if average is None:
             self.average_label.setText("Perceived accuracy: unrated")
         else:
             label = ACCURACY_LABELS[min(4, int(average + 0.5) - 1)]
             self.average_label.setText(f"Perceived accuracy: {average:.2f} / 5 — {label} ({count} rated)")
+
+        insufficient = sum(entry.get("insufficient_info") is True for entry in self._entries)
+        if insufficient:
+            self.average_label.setText(self.average_label.text() + f" · {insufficient} insufficient info")
+
+        if not self._has_sample_provenance:
+            return
+        blind_average, blind_count, eligible_count = accuracy_rating_summary(
+            self._entries, excluded_chart_uids=self._source_sample_uids,
+        )
+        if eligible_count == 0:
+            self.out_of_sample_label.setText("Out-of-sample accuracy: no eligible predictions")
+        elif blind_average is None:
+            self.out_of_sample_label.setText(
+                f"Out-of-sample accuracy: unrated (0 rated / {eligible_count} eligible)"
+            )
+        else:
+            label = ACCURACY_LABELS[min(4, int(blind_average + 0.5) - 1)]
+            self.out_of_sample_label.setText(
+                f"Out-of-sample accuracy: {blind_average:.2f} / 5 — {label} "
+                f"({blind_count} rated / {eligible_count} eligible)"
+            )
 
     @Slot(float)
     def _progress(self, percent: float) -> None:
