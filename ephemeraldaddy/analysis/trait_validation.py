@@ -214,77 +214,41 @@ def association_rows(ranks, groups, minimum=20):
     return sorted(output, key=lambda r: (-abs(r["mean_percentile"] - 50), r["name"].casefold()))
 
 
+def eligible_population_rows():
+    """Share the non-aggregable exclusion used by Similarities Analysis."""
+    from ephemeraldaddy.core import db
+    from ephemeraldaddy.gui.features.charts.provenance import (
+        is_hypothetical_chart_type, is_placeholder_chart_type,
+    )
+    return [row for row in db.trait_validation_population_rows()
+            if not is_hypothetical_chart_type(row["chart_type"])
+            and not is_placeholder_chart_type(row["chart_type"])]
+
+
 def run_validation(trait, *, kind, collections=(), minimum=20, outside=False,
                    cancelled=lambda: False, progress=lambda _: None):
-    """Explicit scan only. No hydration or recalculation of missing predictions."""
-    from ephemeraldaddy.core import db
-    from ephemeraldaddy.analysis.trait_prediction_index import global_trait_prediction_index
-    profile = trait["profile"]
-    original = uid_set(sample_uids_for_profile(profile))
-    anti = uid_set(antisample_uids_for_profile(profile))
-    samples = trait.get("samples") or []
-    if outside and (not original or (samples and samples[0] > len(original))
-                    or (len(samples) > 1 and samples[1] > len(anti))):
-        raise ValueError("Original sample membership is incomplete; outside-sample analysis is unavailable.")
-    from ephemeraldaddy.core.prediction_norms import prediction_norms_reference
-    from ephemeraldaddy.analysis.validation_history import analysis_epoch, ensure_same_epoch
-    snapshot = prediction_norms_reference()
-    epoch = analysis_epoch(snapshot)
-    progress("Reading current chart metadata…")
-    rows = db.trait_validation_population_rows()
-    if outside:
-        rows = [r for r in rows if r["chart_uid"] not in original | anti]
-    eligible = {r["chart_uid"] for r in rows}
-    if not eligible:
-        raise ValueError("No eligible charts.")
-    links = load_links(trait_uid(trait))
-    reference = linked_population(rows, links["positive"], links["match"])
-    scores = {}
-    uids = sorted(eligible)
-    index = global_trait_prediction_index()
-    name = trait["name"]
-    for offset in range(0, len(uids), 512):
-        if cancelled():
-            return None
-        results = index.results_for_uids(uids[offset:offset + 512], [trait], snapshot=snapshot)
-        for uid, result in results.items():
-            if (name not in result.stale_trait_names and name in result.deviations
-                    and math.isfinite(result.deviations[name])):
-                scores[uid] = result.deviations[name]
-        progress(f"Reading saved predictions: {min(offset + 512, len(uids)):,}/{len(uids):,}")
-    if not scores:
-        raise ValueError("No current saved predictions. Calculate Trait predictions/DB norms first.")
-    ranks = percentiles(scores)
-    if cancelled():
-        return None
-    report = {"version": 1, "kind": kind, "trait_uid": trait_uid(trait), "trait": name,
-              "definition_signature": trait_definition_signature(trait),
-              "created_at": datetime.now(timezone.utc).isoformat(),
-              "outside_samples": outside, "eligible_uids": uids,
-              "scored_uids": sorted(scores), "prediction_scores": scores,
-              "norm_snapshot_id": str(snapshot.get("snapshot_id") or ""),
-              "linked_tags": links, "reference_uids": sorted(reference),
-              "anti_reference_uids": sorted(linked_population(rows, links["anti"], "any")),
-              "sample_uids": sorted(original), "antisample_uids": sorted(anti),
-              "minimum": minimum}
+    """Shared cached-score boundary; all tools use the same population rules."""
+    from ephemeraldaddy.analysis.validation_research import load_scores, run_research
+    from ephemeraldaddy.analysis.validation_history import ensure_same_epoch
     if kind == "retrieval":
-        if not reference:
-            raise ValueError("Link positive reference tags with matching charts first.")
-        report["results"] = retrieval_metrics(ranks, reference)
-        report["reference_scored"] = len(reference & ranks.keys())
-        report["reference_percentiles"] = {uid: ranks[uid] for uid in sorted(reference & ranks.keys())}
-    elif kind == "associations":
-        progress("Comparing tags and collections…")
-        groups = population_memberships(rows, collections)
-        report["results"] = association_rows(ranks, groups, minimum)
-        report["populations"] = [{"kind": k, "name": n, "uids": sorted(u)} for k, n, u in groups]
-    else:
+        return run_research(trait, kind=kind, outside=outside, cancelled=cancelled, progress=progress)
+    if kind != "associations":
         raise ValueError("Unknown validation tool.")
+    loaded = load_scores(trait, outside=outside, cancelled=cancelled, progress=progress)
+    if loaded is None:
+        return None
+    report, epoch = loaded
+    report.update(kind="associations", minimum=minimum)
+    ranks = percentiles(report["prediction_scores"])
+    eligible = set(report["eligible_uids"])
+    rows = [row for row in eligible_population_rows() if row["chart_uid"] in eligible]
+    progress("Comparing tags and collections…")
+    groups = population_memberships(rows, collections)
+    report["results"] = association_rows(ranks, groups, minimum)
+    report["populations"] = [{"kind": k, "name": n, "uids": sorted(u)} for k, n, u in groups]
     if cancelled():
         return None
     ensure_same_epoch(epoch)
-    report["scoring_context"] = epoch["context"]
-    report["chart_sequence"] = epoch["chart_sequence"]
     save_run(report)
     return report
 
@@ -316,7 +280,7 @@ def _adjust_p_values(rows):
 def association_catalog(collections):
     """Read only current UID membership, with no prediction work."""
     from ephemeraldaddy.core import db
-    rows = db.trait_validation_population_rows()
+    rows = eligible_population_rows()
     return sorted(population_memberships(rows, collections, with_keys=True),
                   key=lambda group: (group[0], group[1].casefold()))
 
@@ -349,7 +313,7 @@ def compare_populations(traits, *, mode, focal_uid="", population=None, collecti
     from ephemeraldaddy.analysis.validation_history import analysis_epoch, ensure_same_epoch
     snapshot = prediction_norms_reference()
     epoch = analysis_epoch(snapshot)
-    rows = db.trait_validation_population_rows()
+    rows = eligible_population_rows()
     eligible = {row["chart_uid"] for row in rows}
     if not eligible:
         raise ValueError("No eligible charts.")
