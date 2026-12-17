@@ -1746,7 +1746,8 @@ def chart_matches_trait_filters(
     # This is a read view of the shared index, not a second numerical cache.
     # Chart-row hydration also discards it when the roster/eligibility changes.
     from ephemeraldaddy.core.prediction_norms import prediction_norms_reference
-    key = (selected, global_trait_prediction_index().revision, prediction_norms_reference().get("snapshot_id"))
+    from ephemeraldaddy.core.lilith_mode import capture_lilith_selection
+    key = (selected, global_trait_prediction_index().revision, prediction_norms_reference().get("snapshot_id"), capture_lilith_selection())
     cached = getattr(window, "_trait_search_membership", None)
     if not isinstance(cached, tuple) or cached[0] != key:
         traits = [t for t in list_traits(active_only=True) if t["name"].casefold() in selected]

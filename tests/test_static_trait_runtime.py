@@ -727,3 +727,68 @@ def test_gender_overlay_cannot_replace_base_chart_metadata(population):
     overlay = {'likelihoods': {'Artist': 90.}, 'gender_criterion_traits': ['Artist']}
     assert not retain_trait_prediction_metadata(chart, traits, overlay, expected_signature=signature)
     assert cached_trait_prediction_metadata(chart, traits) == base
+
+
+def test_bulk_policy_reads_reject_legacy_and_other_mode_without_hydration(population, monkeypatch):
+    from ephemeraldaddy.core.lilith_mode import configure_lilith_mode, current_lilith_mode
+    from ephemeraldaddy.analysis.trait_rankings import ranked_trait_rows
+    from ephemeraldaddy.analysis.trait_search import membership_for_uids
+    index, traits, charts, calls, _ = population
+    previous = current_lilith_mode()
+    try:
+        configure_lilith_mode("Osculating Lilith")
+        index.refresh_uids(charts, traits)
+        uid = next(iter(charts))
+        conn = db._get_conn()
+        with conn:
+            conn.execute("UPDATE chart_trait_likelihoods SET chart_signature='legacy-json' WHERE chart_uid=?", (uid,))
+        conn.close()
+        old_result = index.results_for_uids([uid], traits)[uid]
+        assert old_result.stale_chart_vector and old_result.stale_policy_trait_names == {"Artist", "Builder"}
+        configure_lilith_mode("Mean Lilith")
+        original_loader = db.load_charts_by_uids
+        monkeypatch.setattr(db, "load_charts_by_uids", lambda *a: pytest.fail("bulk read hydrated charts"))
+        monkeypatch.setattr(db, "load_chart_by_uid", lambda *a: pytest.fail("bulk read hydrated chart"))
+        monkeypatch.setattr(index, "request_refresh", lambda *a, **kw: None)
+        calls.clear()
+        bulk = index.results_for_uids(charts, traits)
+        assert all(r.stale_chart_vector and r.stale_policy_trait_names == {"Artist", "Builder"} for r in bulk.values())
+        assert ranked_trait_rows(charts, traits[0]) == []
+        assert all(not m.available for m in membership_for_uids(charts, traits).values())
+        assert index.collect(charts, traits)["chart_count"] == 0
+        assert not calls
+        monkeypatch.setattr(db, "load_charts_by_uids", original_loader)
+        index.collect(charts, traits, calculate_missing=True)
+        assert len(calls) == len(charts)
+        assert all(not r.stale_chart_vector for r in index.results_for_uids(charts, traits).values())
+    finally:
+        configure_lilith_mode(previous)
+
+
+@pytest.mark.parametrize("switch_back", [False, True])
+def test_inflight_trait_mode_change_rejects_persistence_and_cache(population, monkeypatch, switch_back):
+    from ephemeraldaddy.core.lilith_mode import configure_lilith_mode, current_lilith_mode, resolve_lilith_mode
+    index, traits, charts, calls, _ = population
+    previous = current_lilith_mode()
+    uid = next(iter(charts))
+    try:
+        configure_lilith_mode("Osculating Lilith")
+        index.refresh_uids([uid], traits)
+        before = db.get_chart_trait_likelihoods(uid)
+        configure_lilith_mode("Mean Lilith")
+        def scorer(chart, items, **kwargs):
+            assert resolve_lilith_mode() == "Mean Lilith"
+            configure_lilith_mode("Natural Lilith")
+            if switch_back:
+                configure_lilith_mode("Mean Lilith")
+            assert resolve_lilith_mode() == "Mean Lilith"
+            return {t["name"]: 13. for t in items}
+        monkeypatch.setattr(runtime, "calculate_trait_likelihoods", scorer)
+        assert index.refresh_uids([uid], traits) == {}
+        assert db.get_chart_trait_likelihoods(uid) == before
+        assert index.results_for_uids([uid], traits)[uid].stale_chart_vector
+        monkeypatch.setattr(runtime, "calculate_trait_likelihoods", lambda chart, items, **kw: {t["name"]: 91. for t in items})
+        index.refresh_uids([uid], traits)
+        assert index.results_for_uids([uid], traits)[uid].likelihoods == {"Artist": 91., "Builder": 91.}
+    finally:
+        configure_lilith_mode(previous)

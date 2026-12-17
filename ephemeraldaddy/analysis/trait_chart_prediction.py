@@ -9,6 +9,7 @@ from ephemeraldaddy.analysis.trait_prediction_metadata_cache import (
 )
 from ephemeraldaddy.core.prediction_norms import trait_norm_values
 from ephemeraldaddy.core.chart import chart_uses_houses
+from ephemeraldaddy.core.lilith_mode import capture_lilith_selection, using_lilith_mode
 
 
 def _mark_unavailable_traits(metadata: dict[str, Any], traits: list[dict[str, Any]]) -> None:
@@ -43,24 +44,32 @@ def cached_chart_prediction(
 
 def calculate_chart_prediction(chart: Any, traits: list[dict[str, Any]], *, include_gender: bool = False, include_evidence: bool = True, should_cancel: Callable[[], bool] = lambda: False) -> dict[str, Any] | None:
     index = global_trait_prediction_index()
-    signature = chart_prediction_signature(chart)
+    selection = capture_lilith_selection()
+    external_cancel = should_cancel
+    should_cancel = lambda: capture_lilith_selection() != selection or external_cancel()
+    signature = chart_prediction_signature(chart, lilith_mode=selection[0])
     cache_key = trait_metadata_cache_key(chart, traits, chart_signature=signature)
-    scores = index.chart_likelihoods(chart, traits, chart_signature=signature)
+    scores = index.chart_likelihoods(chart, traits, chart_signature=signature, selection=selection)
+    if should_cancel():
+        return None
     averages = trait_norm_values(traits, include_houses=chart_uses_houses(chart))
     metadata = metadata_from_vectors(likelihoods=scores, database_averages=averages)
     if include_evidence:
         from ephemeraldaddy.analysis.trait_evidence import _ensure_trait_matches
-        metadata['factor_matches'] = _ensure_trait_matches(chart, traits)
+        with using_lilith_mode(selection[0]):
+            metadata['factor_matches'] = _ensure_trait_matches(chart, traits)
     if should_cancel():
         return None
     uid = str(getattr(chart, 'chart_uid', '') or '').upper()
-    if uid and index.persist_scores(chart, traits, scores, should_cancel=should_cancel):
+    if uid and index.persist_scores(chart, traits, scores, should_cancel=should_cancel,
+                                    chart_signature=signature, selection=selection):
         from datetime import datetime, timezone
         metadata["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     if include_gender:
         from ephemeraldaddy.analysis.trait_gender import calculate_trait_likelihoods_with_gender, _gender_traits_for_chart
         gender_traits = _gender_traits_for_chart(chart, traits)
-        adjusted = calculate_trait_likelihoods_with_gender(chart, gender_traits)
+        with using_lilith_mode(selection[0]):
+            adjusted = calculate_trait_likelihoods_with_gender(chart, gender_traits)
         overlay = {**scores, **adjusted}
         metadata.update(metadata_from_vectors(likelihoods=overlay, database_averages=averages))
         metadata['gender_criterion_traits'] = sorted(adjusted)

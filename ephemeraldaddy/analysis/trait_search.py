@@ -15,9 +15,9 @@ class TraitMembership:
 def membership_for_uids(chart_uids: Iterable[str], traits: list[dict[str, Any]]) -> dict[str, TraitMembership]:
     results = global_trait_prediction_index().results_for_uids(chart_uids, traits)
     return {uid: TraitMembership(
-        frozenset(name.casefold() for name, delta in result.deviations.items() if delta >= 5),
-        frozenset(name.casefold() for name, delta in result.deviations.items() if delta <= -5),
-        frozenset(name.casefold() for name in result.deviations),
+        frozenset(name.casefold() for name, delta in result.deviations.items() if delta >= 5 and name not in result.stale_policy_trait_names),
+        frozenset(name.casefold() for name, delta in result.deviations.items() if delta <= -5 and name not in result.stale_policy_trait_names),
+        frozenset(name.casefold() for name in result.deviations if name not in result.stale_policy_trait_names),
     ) for uid, result in results.items()}
 
 

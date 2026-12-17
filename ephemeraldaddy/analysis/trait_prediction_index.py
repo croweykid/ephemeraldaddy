@@ -21,7 +21,12 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Hashable, Iterable, Mapping
 
 from ephemeraldaddy.analysis.traits import calculate_trait_likelihoods, trait_possible_score
-from ephemeraldaddy.analysis.trait_signatures import trait_definition_signature, chart_prediction_signature
+from ephemeraldaddy.analysis.trait_signatures import (
+    trait_definition_signature, chart_prediction_signature, signature_matches_scoring_policy,
+)
+from ephemeraldaddy.core.lilith_mode import (
+    LilithSelection, capture_lilith_selection, guard_lilith_selection, using_lilith_mode,
+)
 from ephemeraldaddy.core import db
 from ephemeraldaddy.core.chart import chart_uses_houses
 
@@ -90,6 +95,8 @@ class TraitPredictionResult:
     updated_at: str = ""
     # Current labels for absent cells or mismatched chart/model inputs.
     stale_trait_names: frozenset[str] = field(default_factory=frozenset)
+    # Historical scores can be displayed as stale, but cannot enter a current-mode aggregate.
+    stale_policy_trait_names: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def stale(self) -> bool:
@@ -152,12 +159,16 @@ class TraitPredictionIndex:
             self._trait_generations[uid] = self._trait_generations.get(uid, 0) + 1
             self.revision += 1
 
-    def refresh_guard(self, chart_uids: Iterable[str], traits: list[dict[str, Any]]) -> Callable[[], bool]:
+    def refresh_guard(self, chart_uids: Iterable[str], traits: list[dict[str, Any]], *,
+                      selection: LilithSelection | None = None) -> Callable[[], bool]:
+        selection = selection if selection is not None else capture_lilith_selection()
         with self._lock:
             chart_versions = {uid: self._chart_generations.get(uid, 0) for uid in chart_uids}
             trait_versions = {trait_uid_for_index_item(t): self._trait_generations.get(trait_uid_for_index_item(t), 0) for t in traits}
         database = str(db.DB_PATH)
         def obsolete() -> bool:
+            if capture_lilith_selection() != selection:
+                return True
             with self._lock:
                 return (str(db.DB_PATH) != database
                         or any(self._chart_generations.get(uid, 0) != version for uid, version in chart_versions.items())
@@ -239,7 +250,11 @@ class TraitPredictionIndex:
     def chart_likelihoods(
         self, chart: Any, traits: list[dict[str, Any]], *,
         chart_signature: str, trait_signature: str = "", definition_signatures: Mapping[str, str] | None = None,
+        selection: LilithSelection | None = None,
     ) -> dict[str, float]:
+        selection = selection if selection is not None else capture_lilith_selection()
+        if capture_lilith_selection() != selection or not signature_matches_scoring_policy(chart_signature, selection[0]):
+            return {}
         # Cache each analytical profile separately: a roster/label change cannot
         # invalidate another Trait. Names are applied only when assembling results.
         active = [t for t in traits if not t.get("archived", False) and t.get("name")]
@@ -261,7 +276,10 @@ class TraitPredictionIndex:
             ]))
             features = self.chart_features(chart, chart_signature)
             possible = {t.name: t.possible_with_houses if features.uses_houses else t.possible_without_houses for t in compiled}
-            scored = calculate_trait_likelihoods(chart, missing, possible_scores=possible)
+            with using_lilith_mode(selection[0]):
+                scored = calculate_trait_likelihoods(chart, missing, possible_scores=possible)
+            if capture_lilith_selection() != selection:
+                return {}
             with self._lock:
                 for trait in missing:
                     name = str(trait["name"])
@@ -271,7 +289,7 @@ class TraitPredictionIndex:
                         values[name] = float(scored[name])
                 while len(self._likelihood_vectors) > TRAIT_INDEX_MAX_LIKELIHOOD_VECTORS:
                     self._likelihood_vectors.popitem(last=False)
-        return values
+        return values if capture_lilith_selection() == selection else {}
 
     def update_baseline_accumulator(
         self,
@@ -311,12 +329,14 @@ class TraitPredictionIndex:
         chart_signature: str,
         trait_signature: str,
     ) -> None:
+        selection = capture_lilith_selection()
         self.enqueue(
             self.chart_likelihoods,
             chart,
             traits,
-            key=("chart_likelihoods", chart_signature, trait_signature),
+            key=("chart_likelihoods", chart_signature, trait_signature, selection),
             chart_signature=chart_signature,
+            selection=selection,
             trait_signature=trait_signature,
         )
 
@@ -366,6 +386,7 @@ class TraitPredictionIndex:
         """
         from ephemeraldaddy.core.prediction_norms import trait_norm_values, prediction_norms_reference
 
+        selection = capture_lilith_selection()
         snapshot = snapshot if snapshot is not None else prediction_norms_reference()
         uids = tuple(dict.fromkeys(str(uid).strip().upper() for uid in chart_uids if str(uid).strip()))
         by_uid = {trait_uid_for_index_item(trait): trait for trait in traits}
@@ -378,6 +399,7 @@ class TraitPredictionIndex:
             scores = {}
             outdated_definitions = set()
             outdated_charts = set()
+            outdated_policy = set()
             times = []
             for row in entries:
                 row_uid = str(row.get("trait_uid", ""))
@@ -399,6 +421,9 @@ class TraitPredictionIndex:
                     chart_stale = bool(row.get("latest_astro_edit_revision", 0))
                 else:
                     chart_stale = row["cached_astro_revision"] != row["current_astro_revision"]
+                if not signature_matches_scoring_policy(row.get("chart_signature"), selection[0]):
+                    outdated_policy.add(name)
+                    chart_stale = True
                 if chart_stale:
                     outdated_charts.add(name)
                 times.append(str(row.get("updated_at", "")))
@@ -411,8 +436,10 @@ class TraitPredictionIndex:
                     stale_chart_vector=bool(outdated_charts), stale_trait_definition=bool(outdated_definitions),
                     stale_db_baseline=set(available) != set(by_name), updated_at=max(times, default=""),
                     stale_trait_names=frozenset(outdated_definitions | outdated_charts),
+                    stale_policy_trait_names=frozenset(outdated_policy),
                 )
-        return results
+        # A concurrent selection change invalidates this read as a current-mode view.
+        return results if capture_lilith_selection() == selection else {}
 
     def persist_scores(
         self, chart: Any, traits: list[dict[str, Any]], scores: Mapping[str, float], *,
@@ -420,19 +447,29 @@ class TraitPredictionIndex:
         definition_signatures: Mapping[str, str] | None = None,
         expected_astro_revision: int | None = None,
         should_cancel: Callable[[], bool] | None = None,
+        chart_signature: str | None = None,
+        selection: LilithSelection | None = None,
     ) -> bool:
-        """Write one saved chart's cells, rejecting a changed astro revision."""
+        """Write only scores carrying their original calculation provenance.
+
+        The legacy unproven-score adapter must not relabel externally supplied
+        vectors as fresh; both signature and selection are required.
+        """
         from ephemeraldaddy.core.prediction_norms import trait_norm_values, trait_norm_signature, prediction_norms_reference
 
         snapshot = snapshot if snapshot is not None else prediction_norms_reference()
         uid = str(getattr(chart, "chart_uid", "") or "").strip().upper()
         if not uid:
             return False
-        signature = chart_prediction_signature(chart)
+        if selection is None or chart_signature is None or capture_lilith_selection() != selection:
+            return False
+        signature = chart_signature
+        if signature != chart_prediction_signature(chart, lilith_mode=selection[0]):
+            return False
         if expected_astro_revision is None:
             expected_astro_revision = db.chart_astro_revisions([uid]).get(uid)
             saved = db.load_chart_by_uid(uid) if expected_astro_revision is not None else None
-            if saved is None or chart_prediction_signature(saved) != signature:
+            if saved is None or chart_prediction_signature(saved, lilith_mode=selection[0]) != signature:
                 return False
         averages = trait_norm_values(traits, snapshot, include_houses=bool(chart_uses_houses(chart)))
         definitions = definition_signatures if definition_signatures is not None else {str(t["name"]): trait_definition_signature(t) for t in traits}
@@ -441,10 +478,11 @@ class TraitPredictionIndex:
                 for t in traits if t["name"] in scores]
         if should_cancel and should_cancel():
             return False
-        if not db.upsert_chart_trait_likelihoods(
-            uid, rows, chart_signature=signature, expected_astro_revision=expected_astro_revision,
-        ):
-            return False
+        with guard_lilith_selection(selection) as current:
+            if not current or not db.upsert_chart_trait_likelihoods(
+                uid, rows, chart_signature=signature, expected_astro_revision=expected_astro_revision,
+            ):
+                return False
         derived = []
         definitions = {t["name"]: t for t in traits}
         for row in rows:
@@ -457,17 +495,20 @@ class TraitPredictionIndex:
         if derived:
             if should_cancel and should_cancel():
                 return False
-            return db.upsert_chart_trait_metadata(
-                uid, derived, trait_signature="", norm_signature="", chart_signature=signature,
-                expected_astro_revision=expected_astro_revision,
-            )
+            with guard_lilith_selection(selection) as current:
+                return current and db.upsert_chart_trait_metadata(
+                    uid, derived, trait_signature="", norm_signature="", chart_signature=signature,
+                    expected_astro_revision=expected_astro_revision,
+                )
         return True
 
     def score_chart(self, chart: Any, traits: list[dict[str, Any]], *, persist: bool = True) -> dict[str, float]:
-        scores = self.chart_likelihoods(chart, traits, chart_signature=chart_prediction_signature(chart))
-        if persist:
-            self.persist_scores(chart, traits, scores)
-        return scores
+        selection = capture_lilith_selection()
+        signature = chart_prediction_signature(chart, lilith_mode=selection[0])
+        scores = self.chart_likelihoods(chart, traits, chart_signature=signature, selection=selection)
+        if persist and scores:
+            self.persist_scores(chart, traits, scores, chart_signature=signature, selection=selection)
+        return scores if capture_lilith_selection() == selection else {}
 
     def collect(self, chart_uids: Iterable[str], traits: list[dict[str, Any]], *,
                 calculate_missing: bool = False, should_cancel: Callable[[], bool] | None = None,
@@ -480,7 +521,10 @@ class TraitPredictionIndex:
         """
         uids = tuple(dict.fromkeys(str(uid).strip().upper() for uid in chart_uids if str(uid).strip()))
         active = [t for t in traits if not t.get("archived", False)]
-        if calculate_missing:
+        selection = capture_lilith_selection()
+        external_cancel = should_cancel
+        should_cancel = lambda: capture_lilith_selection() != selection or bool(external_cancel and external_cancel())
+        if calculate_missing and not should_cancel():
             from ephemeraldaddy.analysis.trait_cache_migration import import_legacy_trait_cache
             import_legacy_trait_cache(active)
         cached = self.results_for_uids(uids, active)
@@ -514,7 +558,10 @@ class TraitPredictionIndex:
             for scoped_uids, needed in groups.values():
                 self.request_refresh(scoped_uids, needed, reuse_matching_scores=True)
         names = [str(t["name"]) for t in active]
-        complete = {uid: result for uid, result in cached.items() if set(names) <= result.likelihoods.keys()}
+        complete = {uid: result for uid, result in cached.items()
+                    if set(names) <= result.likelihoods.keys() and not result.stale_policy_trait_names}
+        if should_cancel():
+            complete = {}
         parsed = len(complete)
         if progress and (not should_cancel or not should_cancel()):
             progress(100.0 if parsed == len(uids) else parsed * 100.0 / max(1, len(uids)))
@@ -533,12 +580,13 @@ class TraitPredictionIndex:
         """Explicit worker-only refresh of the supplied chart/Trait intersection."""
         uids = tuple(dict.fromkeys(str(uid).strip().upper() for uid in chart_uids if str(uid).strip()))
         active = [trait for trait in traits if not trait.get("archived", False)]
+        selection = capture_lilith_selection()
         with self._lock:
             versions = dict(chart_versions) if chart_versions is not None else {uid: self._chart_generations.get(uid, 0) for uid in uids}
         from ephemeraldaddy.core.prediction_norms import prediction_norms_reference
         reference = prediction_norms_reference()
         definitions = {str(t["name"]): trait_definition_signature(t) for t in active}
-        obsolete = self.refresh_guard([], active)
+        obsolete = self.refresh_guard([], active, selection=selection)
         completed = []
         for start in range(0, len(uids), 64):
             if obsolete() or (should_cancel and should_cancel()):
@@ -546,7 +594,7 @@ class TraitPredictionIndex:
             chunk = uids[start:start + 64]
             astro_revisions = db.chart_astro_revisions(chunk)
             charts = db.load_charts_by_uids(chunk)
-            chart_signatures = {uid: chart_prediction_signature(chart) for uid, chart in charts.items()}
+            chart_signatures = {uid: chart_prediction_signature(chart, lilith_mode=selection[0]) for uid, chart in charts.items()}
             cached = self.results_for_uids(charts, active, chart_signatures=chart_signatures) if reuse_matching_scores else {}
             for uid, chart in charts.items():
                 if obsolete() or (should_cancel and should_cancel()):
@@ -556,7 +604,7 @@ class TraitPredictionIndex:
                 result = cached.get(uid)
                 scores = {name: value for name, value in result.likelihoods.items() if name not in result.stale_trait_names} if result else {}
                 needed = [trait for trait in active if trait["name"] not in scores]
-                scores.update(self.chart_likelihoods(chart, needed, chart_signature=chart_signatures[uid], definition_signatures=definitions))
+                scores.update(self.chart_likelihoods(chart, needed, chart_signature=chart_signatures[uid], definition_signatures=definitions, selection=selection))
                 if obsolete() or (should_cancel and should_cancel()):
                     break
                 if self._chart_generations.get(uid, 0) != versions.get(uid, 0):
@@ -564,6 +612,7 @@ class TraitPredictionIndex:
                 accepted = uid in astro_revisions and self.persist_scores(
                     chart, active, scores, snapshot=reference, definition_signatures=definitions,
                     expected_astro_revision=astro_revisions[uid],
+                    chart_signature=chart_signatures[uid], selection=selection,
                     should_cancel=lambda: obsolete() or bool(should_cancel and should_cancel()),
                 )
                 if not accepted:
@@ -571,6 +620,8 @@ class TraitPredictionIndex:
                 completed.append(uid)
                 if progress:
                     progress(len(completed) * 100.0 / max(1, len(uids)))
+        if capture_lilith_selection() != selection:
+            return {}
         if completed and notify:
             self._publish(completed, active)
         return self.results_for_uids(completed, active)
@@ -579,11 +630,12 @@ class TraitPredictionIndex:
         """Schedule missing/input-mismatched cells; reuse fresh scores."""
         uids = tuple(sorted(set(chart_uids)))
         definitions = copy.deepcopy(traits)
-        obsolete = self.refresh_guard([], definitions)
+        selection = capture_lilith_selection()
+        obsolete = self.refresh_guard([], definitions, selection=selection)
         if uids and definitions:
             self.enqueue(self.collect, uids, definitions, calculate_missing=True,
                          should_cancel=obsolete,
-                         key=("missing", str(db.DB_PATH), uids, tuple((trait_uid_for_index_item(t), trait_definition_signature(t)) for t in definitions)))
+                         key=("missing", str(db.DB_PATH), uids, tuple((trait_uid_for_index_item(t), trait_definition_signature(t)) for t in definitions), selection))
 
     def request_refresh(
         self, chart_uids: Iterable[str], traits: list[dict[str, Any]], *,
@@ -596,10 +648,11 @@ class TraitPredictionIndex:
             trait_versions = {trait_uid_for_index_item(t): self._trait_generations.get(trait_uid_for_index_item(t), 0) for t in definitions}
         # Trait edits supersede the whole requested column. A chart edit skips
         # just that chart, whose new request owns its replacement scores.
-        cancelled = self.refresh_guard([], definitions)
+        selection = capture_lilith_selection()
+        cancelled = self.refresh_guard([], definitions, selection=selection)
         if uids and definitions:
             self.enqueue(self.refresh_uids, uids, definitions, should_cancel=cancelled, chart_versions=chart_versions, reuse_matching_scores=reuse_matching_scores,
-                         key=(str(db.DB_PATH), "refresh", uids, tuple((trait_uid_for_index_item(t), trait_definition_signature(t)) for t in definitions), tuple(chart_versions.values()), tuple(trait_versions.values()), reuse_matching_scores))
+                         key=(str(db.DB_PATH), "refresh", uids, tuple((trait_uid_for_index_item(t), trait_definition_signature(t)) for t in definitions), tuple(chart_versions.values()), tuple(trait_versions.values()), reuse_matching_scores, selection))
 
 
 _INDEX = TraitPredictionIndex()

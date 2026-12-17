@@ -4976,10 +4976,9 @@ class DatabaseAnalyticsChartsMixin:
     def _persist_traits_distribution_metadata(self, *, chart_uids: tuple[str, ...], charts_by_uid: Mapping[str, Any], trait_items: list[dict[str, Any]], trait_names: list[str], chart_likelihoods: dict[str, dict[str, float]], database_averages_pct: dict[str, float]) -> None:
         """Legacy adapter; supplied cohort averages are descriptive, not DB norms."""
         index = global_trait_prediction_index()
-        for uid, scores in chart_likelihoods.items():
-            chart = charts_by_uid.get(uid)
-            if chart is not None:
-                index.persist_scores(chart, trait_items, scores)
+        # This legacy adapter has no calculation provenance. Do not stamp its
+        # externally supplied vectors with the current scoring policy.
+        index.request_missing((uid for uid in chart_uids if uid in chart_likelihoods), trait_items)
 
     def _clear_traits_distribution_analytics_cache(self, changed_chart_ids: set[int] | None = None) -> None:
         self._traits_distribution_analytics_cache = {}
