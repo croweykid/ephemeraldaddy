@@ -5,12 +5,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_traits_settings_ui_lives_outside_app_py():
     app_source = (ROOT / "ephemeraldaddy" / "gui" / "app.py").read_text(encoding="utf-8")
-    settings_source = (ROOT / "ephemeraldaddy" / "gui" / "features" / "settings" / "traits.py").read_text(
+    settings_source = (ROOT / "ephemeraldaddy" / "gui" / "features" / "settings" / "traits_manager.py").read_text(
         encoding="utf-8"
     )
 
-    assert "populate_traits_settings_layout(self, traits_layout)" in app_source
-    assert 'property_tabs.addTab(traits_widget, "Traits")' in app_source
+    assert "populate_traits_tabs(self, traits_section)" in app_source
+    assert 'property_tabs.addTab(traits_widget, "Traits")' not in app_source
+    validation_source = (ROOT / "ephemeraldaddy/gui/settings/modules/trait_validation.py").read_text(encoding="utf-8")
+    assert 'tabs.addTab(manager, "Manager")' in validation_source
+    assert 'tabs.addTab(panel, "Validation")' in validation_source
     assert "def _on_trait_upload_clicked" not in app_source
     assert "def add_traits_settings_section" in settings_source
     assert "def populate_traits_settings_layout" in settings_source
@@ -24,7 +27,7 @@ def test_traits_settings_ui_lives_outside_app_py():
 
 
 def test_new_trait_prompts_for_description_after_color_before_installing():
-    settings_source = (ROOT / "ephemeraldaddy" / "gui" / "features" / "settings" / "traits.py").read_text(
+    settings_source = (ROOT / "ephemeraldaddy" / "gui" / "features" / "settings" / "traits_manager.py").read_text(
         encoding="utf-8"
     )
     upload_handler = settings_source.split("def on_trait_upload_clicked", 1)[1].split(
@@ -42,7 +45,7 @@ def test_new_trait_prompts_for_description_after_color_before_installing():
 
 
 def test_traits_settings_list_fills_available_window_height():
-    settings_source = (ROOT / "ephemeraldaddy" / "gui" / "features" / "settings" / "traits.py").read_text(
+    settings_source = (ROOT / "ephemeraldaddy" / "gui" / "features" / "settings" / "traits_manager.py").read_text(
         encoding="utf-8"
     )
 
@@ -169,7 +172,7 @@ def test_legacy_trait_signature_and_parenthesized_names_are_preserved():
     predictions_source = (
         ROOT / "ephemeraldaddy" / "gui" / "features" / "charts" / "trait_predictions.py"
     ).read_text(encoding="utf-8")
-    settings_source = (ROOT / "ephemeraldaddy" / "gui" / "features" / "settings" / "traits.py").read_text(
+    settings_source = (ROOT / "ephemeraldaddy" / "gui" / "features" / "settings" / "traits_manager.py").read_text(
         encoding="utf-8"
     )
 
@@ -184,7 +187,7 @@ def test_legacy_trait_signature_and_parenthesized_names_are_preserved():
 
 
 def test_deleted_traits_purge_uid_metadata_from_settings_handler():
-    settings_source = (ROOT / "ephemeraldaddy" / "gui" / "features" / "settings" / "traits.py").read_text(
+    settings_source = (ROOT / "ephemeraldaddy" / "gui" / "features" / "settings" / "traits_manager.py").read_text(
         encoding="utf-8"
     )
     db_source = (ROOT / "ephemeraldaddy" / "core" / "db.py").read_text(encoding="utf-8")

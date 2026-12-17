@@ -6079,6 +6079,25 @@ def import_trait_likelihood_rows(rows: Iterable[Mapping[str, Any]]) -> frozenset
         conn.close()
 
 
+def trait_validation_population_rows() -> list[dict]:
+    """Lightweight UID/tag/collection projection; no chart hydration."""
+    conn = _get_conn()
+    try:
+        rows = conn.execute(
+            """SELECT chart_uid, tags, source, COALESCE(chart_type, source),
+                      relationship_types FROM charts
+               WHERE COALESCE(is_placeholder, 0) = 0 AND chart_uid != ''"""
+        )
+        return [
+            {"chart_uid": str(uid).strip().upper(), "tags": parse_tags(tags),
+             "source": source, "chart_type": chart_type,
+             "relationship_types": parse_relationship_types(relationships)}
+            for uid, tags, source, chart_type, relationships in rows
+        ]
+    finally:
+        conn.close()
+
+
 def prediction_chart_uids() -> tuple[str, ...]:
     """Eligible UID roster, without hydrating charts or their calculations."""
     conn = _get_conn()
