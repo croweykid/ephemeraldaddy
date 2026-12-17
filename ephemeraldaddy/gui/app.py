@@ -37120,7 +37120,7 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
         source_chart = self._latest_chart
         dialog = QDialog(self)
         dialog.setAttribute(Qt.WA_DeleteOnClose)
-        dialog.setWindowTitle("🪐Human Design")
+        dialog.setWindowTitle(f"🪐Human Design — {source_chart.name}")
         dialog.setMinimumSize(780, 780)
         layout = QHBoxLayout()
         layout.setContentsMargins(12, 12, 12, 12)
