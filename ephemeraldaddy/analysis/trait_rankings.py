@@ -8,9 +8,13 @@ from ephemeraldaddy.core import db
 def ranked_trait_rows(
     chart_uids: Iterable[str], trait: dict[str, Any], *,
     hidden_uids: Iterable[str] = (), limit: int | None = None,
-    refresh_missing: bool = False,
+    refresh_missing: bool = False, least: bool = False,
 ) -> list[dict[str, Any]]:
-    """Read available rows, optionally queuing missing/stale cells in this scope."""
+    """Read available rows in score order, optionally queuing missing/stale cells.
+
+    ``least`` reverses score order before limiting, retaining alphabetical ties.
+    It does not change score freshness, population membership or calculation.
+    """
     name = str(trait["name"])
     index = global_trait_prediction_index()
     uids = tuple(dict.fromkeys(str(uid).strip().upper() for uid in chart_uids if str(uid).strip()))
@@ -27,7 +31,8 @@ def ranked_trait_rows(
             index.request_missing(needed, [trait])
     rows = [{"chart_uid": uid, "name": labels[uid], "likelihood": result.likelihoods[name], "deviation": result.deviations[name]}
             for uid, result in results.items() if uid in labels and uid not in hidden and name in result.deviations]
-    rows.sort(key=lambda row: (-row["deviation"], -row["likelihood"], row["name"].casefold()))
+    direction = 1 if least else -1
+    rows.sort(key=lambda row: (direction * row["deviation"], direction * row["likelihood"], row["name"].casefold()))
     return rows if limit is None else rows[:max(0, limit)]
 
 
