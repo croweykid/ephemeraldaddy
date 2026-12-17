@@ -226,6 +226,10 @@ def run_validation(trait, *, kind, collections=(), minimum=20, outside=False,
     if outside and (not original or (samples and samples[0] > len(original))
                     or (len(samples) > 1 and samples[1] > len(anti))):
         raise ValueError("Original sample membership is incomplete; outside-sample analysis is unavailable.")
+    from ephemeraldaddy.core.prediction_norms import prediction_norms_reference
+    from ephemeraldaddy.analysis.validation_history import analysis_epoch, ensure_same_epoch
+    snapshot = prediction_norms_reference()
+    epoch = analysis_epoch(snapshot)
     progress("Reading current chart metadata…")
     rows = db.trait_validation_population_rows()
     if outside:
@@ -239,8 +243,6 @@ def run_validation(trait, *, kind, collections=(), minimum=20, outside=False,
     uids = sorted(eligible)
     index = global_trait_prediction_index()
     name = trait["name"]
-    from ephemeraldaddy.core.prediction_norms import prediction_norms_reference
-    snapshot = prediction_norms_reference()
     for offset in range(0, len(uids), 512):
         if cancelled():
             return None
@@ -280,6 +282,9 @@ def run_validation(trait, *, kind, collections=(), minimum=20, outside=False,
         raise ValueError("Unknown validation tool.")
     if cancelled():
         return None
+    ensure_same_epoch(epoch)
+    report["scoring_context"] = epoch["context"]
+    report["chart_sequence"] = epoch["chart_sequence"]
     save_run(report)
     return report
 
@@ -341,6 +346,9 @@ def compare_populations(traits, *, mode, focal_uid="", population=None, collecti
         return report
     if mode == "population_trait" and not population:
         raise ValueError("Select a population.")
+    from ephemeraldaddy.analysis.validation_history import analysis_epoch, ensure_same_epoch
+    snapshot = prediction_norms_reference()
+    epoch = analysis_epoch(snapshot)
     rows = db.trait_validation_population_rows()
     eligible = {row["chart_uid"] for row in rows}
     if not eligible:
@@ -377,7 +385,6 @@ def compare_populations(traits, *, mode, focal_uid="", population=None, collecti
     name_to_uid = {t["name"]: trait_uid(t) for t in selected}
     if len(name_to_uid) != len(selected):
         raise ValueError("Duplicate Trait names prevent an unambiguous prediction-index lookup.")
-    snapshot = prediction_norms_reference()
     scores = {uid: {} for uid in excluded}
     uids = sorted(eligible)
     index = global_trait_prediction_index()
@@ -444,5 +451,8 @@ def compare_populations(traits, *, mode, focal_uid="", population=None, collecti
               "unavailable_traits": unavailable, "results": output}
     if mode == "population_trait":
         report["population"] = {"kind": kind, "key": key_id, "name": label, "uids": sorted(members)}
+    ensure_same_epoch(epoch)
+    report["scoring_context"] = epoch["context"]
+    report["chart_sequence"] = epoch["chart_sequence"]
     save_run(report)
     return report
