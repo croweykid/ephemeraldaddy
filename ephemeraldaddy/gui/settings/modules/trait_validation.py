@@ -128,12 +128,14 @@ class _TagDialog(QDialog):
             for row in rows:
                 if cancelled():
                     return None
-                for tag in { ".".join(t.split(".")[:i]) for t in row["tags"]
-                            for i in range(1, len(t.split(".")) + 1) }:
-                    key = tag.casefold()
-                    if key not in counts:
-                        counts[key] = [tag, 0]
-                    counts[key][1] += 1
+                per_chart = {}
+                for t in row["tags"]:
+                    parts = t.split(".")
+                    for i in range(1, len(parts) + 1):
+                        tag = ".".join(parts[:i])
+                        per_chart.setdefault(tag.casefold(), tag)
+                for key, tag in per_chart.items():
+                    counts.setdefault(key, [tag, 0])[1] += 1
             return counts, validation.load_links(uid)
 
         self.work = _Work(load)
@@ -228,7 +230,6 @@ class TraitValidationPanel(QWidget):
         self.collections_snapshot = collections_snapshot
         self.traits = {}
         self.work = None
-        self._generation = 0
         root = QVBoxLayout(self)
         split = QSplitter(Qt.Horizontal)
         root.addWidget(split, 1)
@@ -248,6 +249,7 @@ class TraitValidationPanel(QWidget):
         right = QWidget()
         rl = QVBoxLayout(right)
         self.title = QLabel("All Traits")
+        self.title.setTextFormat(Qt.PlainText)
         font = self.title.font()
         font.setBold(True)
         font.setPointSize(font.pointSize() + 3)
