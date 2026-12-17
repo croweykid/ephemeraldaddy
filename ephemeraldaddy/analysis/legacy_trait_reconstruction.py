@@ -140,14 +140,17 @@ def chart_factor_vector(chart, factors):
     if "channels" in categories:
         active["channels"] = active_human_design_channels(chart)
     if "gate_lines" in categories:
-        lines = set()
-        for item in getattr(chart, "human_design_gate_lines", ()) or ():
-            try:
-                parts = item if isinstance(item, (tuple, list)) else str(item).split(".")
-                lines.add((int(parts[0]), int(parts[1])))
-            except (ValueError, TypeError, IndexError):
-                continue
-        active["gate_lines"] = lines
+        # DB hydration restores separate gates and lines, not their pairings.
+        # Derive the pairs from both sets of activations using the shared,
+        # signature-cached HD calculation rather than a UI-populated attribute.
+        from ephemeraldaddy.analysis.human_design import get_active_human_design_gates_and_lines
+
+        _, lines = get_active_human_design_gates_and_lines(chart)
+        active["gate_lines"] = {
+            (int(gate), int(line))
+            for gate, line in lines
+            if 1 <= int(gate) <= 64 and 1 <= int(line) <= 6
+        }
     return [int(key in active.get(category, set())) for category, _, key, _ in factors]
 
 
