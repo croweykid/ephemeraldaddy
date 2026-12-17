@@ -24,6 +24,29 @@ def timeline_expanded_by_default(chart: Chart) -> bool:
     return bool(chart.birthtime_unknown and not chart.retcon_time_used)
 
 
+def should_animate_uncertainty(*, timeline_open: bool, birthtime_unknown: bool,
+                               hypothetical: bool) -> bool:
+    """An open timeline is a concrete snapshot, not a certainty visualization."""
+    return not timeline_open and (birthtime_unknown or hypothetical)
+
+
+def preview_progresses_toward_target(displayed: int, completed: int, requested: int) -> bool:
+    """Only show intermediate work that advances toward the current target."""
+    return displayed < completed < requested or requested < completed < displayed
+
+
+def bodygraph_render_key(result: HumanDesignResult, possible_gates: set[int],
+                         possible_centers: set[str]) -> tuple[frozenset, ...]:
+    """Visual identity; line/profile changes alone do not change graph geometry."""
+    return (
+        frozenset(a.gate for a in result.personality_activations),
+        frozenset(a.gate for a in result.design_activations),
+        frozenset(result.defined_centers),
+        frozenset(possible_gates),
+        frozenset(possible_centers),
+    )
+
+
 def initial_minute(chart: Chart) -> int:
     if chart.retcon_time_used and chart.retcon_hour is not None and chart.retcon_minute is not None:
         return int(chart.retcon_hour) * 60 + int(chart.retcon_minute)

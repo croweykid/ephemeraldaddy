@@ -78,3 +78,51 @@ def test_actual_noon_is_reusable():
     chart = SimpleNamespace(dt=dt, birthtime_unknown=True, retcon_time_used=False)
     result = SimpleNamespace(birth_utc=dt)
     assert timeline.initial_preview_cache(chart, result) == {720: (chart, result)}
+
+
+@pytest.mark.parametrize("opened,unknown,hypothetical,expected", [
+    (True, True, False, False),
+    (True, True, True, False),
+    (True, False, True, False),
+    (True, False, False, False),
+    (False, True, False, True),
+    (False, False, True, True),
+    (False, False, False, False),
+])
+def test_timeline_open_disables_uncertainty_animation(opened, unknown, hypothetical, expected):
+    assert timeline.should_animate_uncertainty(
+        timeline_open=opened, birthtime_unknown=unknown, hypothetical=hypothetical,
+    ) is expected
+
+
+@pytest.mark.parametrize("displayed,completed,requested,expected", [
+    (720, 750, 800, True),
+    (800, 750, 720, True),
+    (720, 810, 800, False),
+    (720, 700, 800, False),
+    (800, 850, 720, False),
+    (800, 800, 720, False),
+])
+def test_intermediate_preview_must_advance_toward_current_target(displayed, completed, requested, expected):
+    assert timeline.preview_progresses_toward_target(displayed, completed, requested) is expected
+
+
+def test_render_key_ignores_line_changes_but_not_visual_activation_changes():
+    result = SimpleNamespace(
+        personality_activations=[SimpleNamespace(gate=10, line=1)],
+        design_activations=[SimpleNamespace(gate=20, line=3)],
+        defined_centers={"G", "Throat"},
+    )
+    key = timeline.bodygraph_render_key(result, set(), set())
+    result.personality_activations[0].line = 2
+    assert timeline.bodygraph_render_key(result, set(), set()) == key
+    assert timeline.bodygraph_render_key(result, {10}, set()) != key
+    result.defined_centers = {"G"}
+    assert timeline.bodygraph_render_key(result, set(), set()) != key
+
+
+def test_popout_title_includes_chart_name():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "ephemeraldaddy/gui/app.py").read_text()
+    assert 'dialog.setWindowTitle(f"🪐Human Design — {source_chart.name}")' in source

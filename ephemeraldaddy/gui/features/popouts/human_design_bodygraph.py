@@ -11,7 +11,7 @@ from matplotlib.backend_bases import MouseEvent
 from matplotlib.figure import Figure
 from PySide6.QtCore import QObject, QPoint, QRunnable, QThreadPool, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
-    QDialog, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QSlider,
+    QDialog, QHBoxLayout, QLabel, QSizePolicy, QSlider,
     QStyle, QStyleOptionSlider, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
@@ -32,8 +32,9 @@ from .human_design_plot import (
 )
 
 from .human_design_timeline import (
-    DAY_END, initial_minute, initial_preview_cache, original_result_minute,
-    preview_at_minute, time_label,
+    DAY_END, bodygraph_render_key, initial_minute, initial_preview_cache,
+    original_result_minute, preview_at_minute, preview_progresses_toward_target,
+    should_animate_uncertainty, time_label,
     timeline_color, timeline_expanded_by_default,
 )
 
@@ -155,13 +156,18 @@ class HumanDesignBodygraph(QWidget):
         self._original_palette = dialog.palette()
         self._original_autofill = dialog.autoFillBackground()
         self._header = header_label
-        self._header_text = header_label.text()
+        # Compact metadata stays above the canvas, never over the Head center.
+        self._header_text = "  ·  ".join(header_label.text().splitlines())
+        header_label.setTextFormat(Qt.PlainText)
+        header_label.setWordWrap(True)
+        header_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self._on_gate_selected = on_gate_selected
         self._on_center_selected = on_center_selected
         self._closed = False
         self._hovered_gate: int | None = None
         self._possible_gates: set[int] = set()
         self._pulsing_artists = []
+        self._render_key = None
         self._elapsed_ms = 0
         self._figure = Figure(figsize=(7.9, 10.9))
         self._canvas = FigureCanvas(self._figure)
@@ -169,10 +175,9 @@ class HumanDesignBodygraph(QWidget):
         self._canvas.mpl_connect("button_press_event", self._click)
         self._canvas.mpl_connect("motion_notify_event", self._hover)
 
-        layout = QGridLayout(self)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        layout.addWidget(self._canvas, 0, 0)
+        layout.setSpacing(3)
         overlay = QWidget(self)
         overlay_layout = QVBoxLayout(overlay)
         overlay_layout.setContentsMargins(0, 0, 0, 0)
@@ -212,12 +217,15 @@ class HumanDesignBodygraph(QWidget):
         self._timeline.setMinimumWidth(240)
         overlay_layout.addWidget(self._timeline)
         overlay_layout.addWidget(header_label)
-        layout.addWidget(overlay, 0, 0, Qt.AlignLeft | Qt.AlignTop)
+        layout.addWidget(overlay, 0)
+        layout.addSpacing(6)
+        layout.addWidget(self._canvas, 1)
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
-        self._preview_timer.setInterval(70)
+        self._preview_timer.setInterval(40)
         self._preview_timer.timeout.connect(self._start_preview)
         self._slider.valueChanged.connect(self._request_preview)
+        self._slider.sliderReleased.connect(self._finish_drag)
         expanded = timeline_expanded_by_default(chart)
         self._timeline.setVisible(expanded)
         self._timeline_toggle.setChecked(expanded)
@@ -227,15 +235,11 @@ class HumanDesignBodygraph(QWidget):
         self._timer.setInterval(GATE_PULSE_INTERVAL_MS)
         self._timer.timeout.connect(self._pulse)
         dialog.finished.connect(self._stop)
-        if chart.birthtime_unknown:
-            self._refresh_certainty()
-            self._header.setToolTip(
-                "Gate certainty uses the existing sampled Time Sensitivity scan. "
-                "Activation colors, channels, centers and other properties are the selected time snapshot."
-            )
-            self._start_certainty_scan()
-        else:
-            self._render(set(), "")
+        self._header.setToolTip(
+            "Open timeline: exact selected-time activations, without uncertainty animation. "
+            "Closed timeline: possible activations use the sampled Time Sensitivity scan."
+        )
+        self._refresh_certainty()
         if expanded:
             self._apply_background(self._baseline_minute)
         if self._baseline_minute not in self._preview_cache:
@@ -258,7 +262,7 @@ class HumanDesignBodygraph(QWidget):
     def _toggle_timeline(self, expanded: bool) -> None:
         self._timeline.setVisible(expanded)
         if expanded:
-            self._start_certainty_scan()
+            self._timer.stop()
             self._apply_background(self._requested_minute)
         elif self._requested_minute == self._baseline_minute:
             self._colors = dict(self._base_colors)
@@ -268,6 +272,7 @@ class HumanDesignBodygraph(QWidget):
             if self._figure.axes:
                 self._figure.axes[0].set_facecolor(self._colors["background"])
             self._canvas.draw_idle()
+        self._refresh_certainty()
 
     def _apply_background(self, minute: int) -> None:
         color = timeline_color(minute)
@@ -294,7 +299,16 @@ class HumanDesignBodygraph(QWidget):
             self._time_text.setText(
                 time_label(minute) + " · calculating… (showing " + time_label(self._display_minute) + ")"
             )
+            self._queue_preview()
+
+    def _queue_preview(self) -> None:
+        # Throttle, not debounce: continuous movement must not reset the clock.
+        if not self._preview_busy and not self._preview_timer.isActive():
             self._preview_timer.start()
+
+    def _finish_drag(self) -> None:
+        self._preview_timer.stop()
+        self._start_preview()
 
     def _start_preview(self) -> None:
         if self._closed or self._preview_busy:
@@ -322,21 +336,50 @@ class HumanDesignBodygraph(QWidget):
                     time_label(minute) + " · unavailable (showing " + time_label(self._display_minute) + ")"
                 )
                 self._time_text.setToolTip(error)
-        elif self._requested_minute not in self._preview_cache:
-            self._preview_timer.start()
+        else:
+            # While dragging, useful intermediate snapshots may be displayed.
+            # Never show one past the target, on reversal, or after release.
+            if (
+                result is not None and self._timeline_toggle.isChecked()
+                and self._slider.isSliderDown()
+                and self._requested_minute not in self._preview_cache
+                and preview_progresses_toward_target(
+                    self._display_minute, minute, self._requested_minute
+                )
+            ):
+                self._show_preview(minute, result)
+            if self._requested_minute not in self._preview_cache:
+                self._start_preview()
 
     def _show_preview(self, minute: int, result: tuple[Chart, HumanDesignResult]) -> None:
         self._display_minute = minute
         self._display_chart, self._result = result
-        self._time_text.setText(time_label(minute))
+        if minute == self._requested_minute:
+            self._time_text.setText(time_label(minute))
+        else:
+            self._time_text.setText(
+                time_label(self._requested_minute) + " · calculating… (showing " + time_label(minute) + ")"
+            )
         self._time_text.setToolTip("")
         self._refresh_certainty()
 
     def _refresh_certainty(self) -> None:
         preview = self._display_minute != self._original_minute
-        if not self._original_chart.birthtime_unknown and not preview:
-            self._render(set(), "")
+        timeline_open = self._timeline_toggle.isChecked()
+        if not should_animate_uncertainty(
+            timeline_open=timeline_open, birthtime_unknown=self._original_chart.birthtime_unknown,
+            hypothetical=preview,
+        ):
+            note = ""
+            if timeline_open or preview:
+                note = (
+                    f"Bodygraph: {time_label(self._display_minute)} (time preview, not saved)\n"
+                    f"{self._result.hd_type} | {self._result.authority} | {self._result.profile}\n"
+                    "Other panels/export: original chart"
+                )
+            self._render(set(), note)
             return
+        self._start_certainty_scan()
         possible, other, valid = classify_noon_gate_certainty(set(self._result.active_gates), self._scan_result)
         note = (
             "Steady: definite | Pulsing: possible"
@@ -362,16 +405,22 @@ class HumanDesignBodygraph(QWidget):
 
     def _render(self, possible: set[int], note: str, *, possible_centers: set[str] | None = None) -> None:
         self._possible_gates = possible
-        self._elapsed_ms = 0
-        self._timer.stop()
         self._hovered_gate = None
         QToolTip.hideText()
-        self._header.setText(self._header_text + ("\n" + note if note else ""))
+        header = self._header_text + ("\n" + note if note else "")
+        if self._header.text() != header:
+            self._header.setText(header)
+        key = bodygraph_render_key(self._result, possible, possible_centers or set())
+        if key == self._render_key:
+            return
+        self._render_key = key
+        self._elapsed_ms = 0
+        self._timer.stop()
         self._pulsing_artists = draw_human_design_chart(
             self._figure, self._result, chart_theme_colors=self._colors,
             possible_gates=possible, possible_centers=possible_centers,
         )
-        if self._pulsing_artists:
+        if self._pulsing_artists and not self._timeline_toggle.isChecked():
             self._timer.start()
         self._canvas.draw_idle()
 
@@ -380,7 +429,8 @@ class HumanDesignBodygraph(QWidget):
         if self._closed:
             return
         self._scan_result = scan
-        self._refresh_certainty()
+        if not self._timeline_toggle.isChecked():
+            self._refresh_certainty()
 
     def _stop(self, _result: int) -> None:
         self._closed = True
@@ -389,7 +439,8 @@ class HumanDesignBodygraph(QWidget):
         QToolTip.hideText()
 
     def _pulse(self) -> None:
-        if self._closed or not self._dialog.isVisible() or self._dialog.isMinimized():
+        if (self._closed or self._timeline_toggle.isChecked()
+                or not self._dialog.isVisible() or self._dialog.isMinimized()):
             return
         self._elapsed_ms += GATE_PULSE_INTERVAL_MS
         for artist in self._pulsing_artists:
