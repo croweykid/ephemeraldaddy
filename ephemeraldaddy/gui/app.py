@@ -21331,6 +21331,8 @@ class ManageChartsDialog(
         dev_tools_section.addWidget(QLabel("Developer and maintenance utilities"))
 
         add_prediction_norms_recalculation_tool(self, dev_tools_section)
+        from ephemeraldaddy.gui.settings.modules.legacy_trait_reconstruction import add_legacy_trait_reconstruction_tool
+        add_legacy_trait_reconstruction_tool(dev_tools_section)
 
         size_checker_button = QPushButton("Toggle Size Checker")
         size_checker_button.clicked.connect(self._toggle_size_checker)
