@@ -76,7 +76,7 @@ class ResearchPlot(QWidget):
                     previous = None
                     continue
                 p = point(x, y)
-                if self.bars:
+                if self.bars and not connect:
                     width = max(2, rect.width()/self.x_max*6)
                     bar = QRectF(p.x()-width/2, p.y(), width, max(1, rect.bottom()-p.y()))
                     painter.drawRect(bar)
@@ -314,3 +314,54 @@ def launch_assessment(parent, trait, legacy_callback):
     result = _TaskDialog("Assessment saved separately", finish, parent)
     result.exec()
     result.deleteLater()
+
+
+class DashboardDialog(_TaskDialog):
+    """Aggregate evidence without silently turning historical ratings into proof."""
+    def __init__(self, traits, select_trait, parent=None):
+        self.select_trait = select_trait
+        super().__init__("Trait release readiness",
+                         lambda cancelled, progress: history.dashboard_rows(traits, cancelled=cancelled), parent)
+        self.resize(920, 740)
+
+    @Slot(object)
+    def _result(self, rows):
+        self.output.hide()
+        self.status.setText("Legacy accuracy ratings and saved retrieval runs are separate evidence. "
+                            "No automatic release verdict; historical results are not current verification.")
+        table = QTableWidget(len(rows), 7)
+        table.setHorizontalHeaderLabels(["Trait", "Accuracy /5", "Top 10% × chance",
+            "Known matches", "Scope", "Coverage", "Version status"])
+        table.setEditTriggers(QTableWidget.NoEditTriggers)
+        table.setSelectionBehavior(QTableWidget.SelectRows)
+        points, older = [], []
+        for i,row in enumerate(rows):
+            values = (row["name"], row["accuracy"], row["lift"], row["reference"],
+                      "Outside samples" if row["outside"] else "All scored", row["coverage"], row["status"])
+            for j,value in enumerate(values):
+                item = QTableWidgetItem()
+                if isinstance(value,(int,float)):
+                    item.setData(Qt.DisplayRole,value)
+                else:
+                    item.setText(str(value) if value is not None else "—")
+                item.setData(Qt.UserRole,row["uid"])
+                table.setItem(i,j,item)
+            if row["accuracy"] is not None and row["lift"] is not None:
+                target = older if row["status"].startswith("Historical") else points
+                target.append((row["lift"],row["accuracy"],row["uid"]))
+        table.setSortingEnabled(True)
+        table.resizeColumnsToContents()
+        table.cellDoubleClicked.connect(lambda row,col: self._select(table.item(row,0).data(Qt.UserRole)))
+        self.layout().insertWidget(1,table,1)
+        maximum = max([2]+[x for x,y,uid in points+older])
+        plot = ResearchPlot(title="Accuracy vs better than chance (gray: historical)",
+                            x_label="Times chance (1 = chance)", y_label="Legacy perceived accuracy /5",
+                            x_max=maximum*1.05,y_max=5,
+                            series=[("#bda0e4",points,False),("#999999",older,False)],
+                            on_select=self._select)
+        self.layout().insertWidget(2,plot)
+        self.result_data = rows
+
+    def _select(self, uid):
+        self.select_trait(uid)
+        self.accept()
