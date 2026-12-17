@@ -232,6 +232,10 @@ COLLECTION_MANAGER_BUTTON_HOVER_BORDER_COLOR = "#8f63b8"
 COLLECTION_MANAGER_BUTTON_PRESSED_BACKGROUND_COLOR = "#241b30"
 COLLECTION_MANAGER_BUTTON_PRESSED_BORDER_COLOR = "#c77dff"
 
+
+# Default tab subcontrols must be styled explicitly: native Windows tab
+# painting can otherwise retain light backgrounds with inherited dark-theme text.
+# Feature-specific tab styles may override these compact, orientation-neutral defaults.
 APPWIDE_DARK_THEME_STYLESHEET = f"""
 QMainWindow {{
     background-color: {COLOR_BG_APP};
@@ -240,6 +244,30 @@ QWidget {{
     color: {COLOR_TEXT_PRIMARY};
     background-color: {COLOR_BG_APP};
     font-size: {FONT_SIZE_BODY}px;
+}}
+QTabWidget::pane {{
+    background-color: {COLOR_BG_PANEL};
+    border: 1px solid {COLOR_BORDER_SUBTLE};
+}}
+QTabBar::tab {{
+    background-color: {COLOR_BG_SURFACE};
+    color: {COLOR_TEXT_SECONDARY};
+    border: 1px solid {COLOR_BORDER_SUBTLE};
+    padding: 4px 8px;
+}}
+QTabBar::tab:hover {{
+    background-color: {COLOR_BG_ELEVATED};
+    color: {COLOR_TEXT_PRIMARY};
+}}
+QTabBar::tab:selected {{
+    background-color: {COLOR_BG_PANEL};
+    color: {COLOR_ACCENT_PRIMARY};
+    border-color: {COLOR_ACCENT_PRIMARY};
+}}
+QTabBar::tab:disabled {{
+    background-color: {COLOR_BG_SURFACE};
+    color: {COLOR_TEXT_MUTED};
+    border-color: {COLOR_BORDER_SUBTLE};
 }}
 QLineEdit, QDateEdit, QTimeEdit, QTextEdit, QPlainTextEdit {{
     background-color: {APPWIDE_TEXT_INPUT_BACKGROUND_COLOR};
@@ -1022,6 +1050,9 @@ QComboBox[loudSelection="true"]:disabled {
 """.replace("__MIDDLE_PANEL_ACCENT_COLOR__", MIDDLE_PANEL_ACCENT_COLOR)
 
 WINDOW_CHROME_MENU_STYLE = """
+QMenuBar::item {
+    background-color: transparent;
+}
 QMenu {
     background-color: __COLOR_BG_SURFACE__;
     color: __COLOR_TEXT_PRIMARY__;
@@ -1031,6 +1062,8 @@ QMenu::item {
     background-color: transparent;
     padding: 4px 12px;
 }
+QMenuBar::item:selected,
+QMenuBar::item:pressed,
 QMenu::item:selected {
     background-color: #6a532d;
     color: #fff2d8;
