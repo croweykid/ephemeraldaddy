@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import re
+import unicodedata
 from datetime import datetime
 from typing import Any
 
@@ -25,7 +26,11 @@ from ephemeraldaddy.core.human_design_system import (
 from ephemeraldaddy.analysis.human_design_reference import AWARENESS_STREAMS, HD_CIRCUIT_GROUPS, HD_COLORS, HD_TONES, HD_PERSPECTIVE_NAMES, HD_DIGESTION_NAMES, HD_ENVIRONMENT_COLORS
 from ephemeraldaddy.gui.style import ARROW_STYLES, CHART_DATA_DIVIDER
 from ephemeraldaddy.analysis.hd_line_fixings import get_hd_line_fixing
-from ephemeraldaddy.core.interpretations import BODY_RELATIONAL_GLYPHS
+from ephemeraldaddy.core.interpretations import (
+    BODY_RELATIONAL_GLYPHS,
+    PLANET_EXALTATION,
+    PLANET_RULERSHIP,
+)
 
 CHART_DATA_ARROW = ARROW_STYLES["classic"]
 
@@ -228,6 +233,15 @@ def _hd_line_fixing_label(fixing: str | None) -> str:
     return "exalted" if fixing == "exaltation" else "detriment" if fixing == "detriment" else ""
 
 
+def _hd_gate_line_fixing_prefix(fixing: str | None) -> str:
+    """Place fixing indicators on gate-line tokens, not their body labels."""
+    if fixing == "exaltation":
+        return BODY_RELATIONAL_GLYPHS.get("Exaltation", "")
+    if fixing == "detriment":
+        return BODY_RELATIONAL_GLYPHS.get("Detriment", "")
+    return ""
+
+
 def _activation_key(activation) -> tuple[str, str]:
     return str(activation.side), str(activation.body)
 
@@ -313,16 +327,68 @@ _HD_ACTIVATION_SIDE_DISPLAY_ALIASES = {
 }
 
 
-def _hd_activation_body_display_label(activation: HDActivation) -> str:
-    """Return the compact Chart Data Output label for an HD activation.
+def _hd_activation_body_dignity_prefix(activation: HDActivation) -> str:
+    """Label zodiac dignities independently of Human Design gate-line fixings.
 
-    This is intentionally a display alias only; activation.side remains the
-    canonical placement side used by calculations and lookups.
+    Exaltation takes display precedence when a planet both rules and is
+    exalted in a sign (Mercury in Virgo). Earth in Taurus is an explicitly
+    requested HD display convention, not a global scoring-rule change.
+    """
+    body = str(activation.body)
+    sign = _sign_name_for_longitude(activation.longitude)
+    exaltation = PLANET_EXALTATION.get(body)
+    if isinstance(exaltation, dict) and exaltation.get("sign") == sign:
+        return BODY_RELATIONAL_GLYPHS.get("Exaltation", "")
+    if sign in PLANET_RULERSHIP.get(body, ()) or (body == "Earth" and sign == "Taurus"):
+        return "👑"
+    return ""
+
+
+def _hd_display_cell_width(value: str) -> int:
+    """Measure the displayed width of emoji and other wide glyphs."""
+    return sum(
+        0 if unicodedata.combining(char)
+        else 2 if unicodedata.east_asian_width(char) in {"W", "F"}
+        else 1
+        for char in value
+    )
+
+
+def _hd_pad_display_column(value: str, width: int) -> str:
+    return value + (" " * max(0, width - _hd_display_cell_width(value)))
+
+
+def _hd_activation_body_display_label(activation: HDActivation) -> str:
+    """Return the side and zodiac-dignity label for an HD activation.
+
+    Body dignity belongs in the Body column; Human Design line fixing belongs
+    in the G/L column. Neither modifies the canonical activation identity.
     """
     side_alias = _HD_ACTIVATION_SIDE_DISPLAY_ALIASES.get(activation.side, activation.side.title())
-    fixing = hd_line_fixing_for_activation(activation)
-    body_name = f"{BODY_RELATIONAL_GLYPHS.get('Detriment', '')} {activation.body}" if fixing == "detriment" else str(activation.body)
-    return f"{side_alias} {body_name}"
+    return f"{side_alias} {_hd_activation_body_dignity_prefix(activation)}{activation.body}"
+
+
+def _hd_qt_click_entries(
+    line_text: str, entries: list[dict[str, object]]
+) -> list[dict[str, object]]:
+    """Convert Python code-point offsets to QTextCursor's UTF-16 units.
+
+    Build and locate tokens in Python coordinates first; only the exported
+    click metadata uses Qt coordinates. Display-cell width is independent.
+    """
+    offsets = [0]
+    for char in line_text:
+        offsets.append(offsets[-1] + (2 if ord(char) > 0xFFFF else 1))
+    return [
+        {
+            key: offsets[value]
+            if key in {"span_start", "span_end", "icon_index"}
+            and isinstance(value, int) and 0 <= value <= len(line_text)
+            else value
+            for key, value in entry.items()
+        }
+        for entry in entries
+    ]
 
 
 def _build_hd_positions_lines(
@@ -344,14 +410,14 @@ def _build_hd_positions_lines(
         )
         activation_rows.append((activation, _hd_activation_body_display_label(activation), sign_text, display_values))
     body_width = max(
-        len("Body"),
-        *(len(body_label) for _activation, body_label, _sign_text, _display_values in activation_rows),
+        _hd_display_cell_width("Body"),
+        *(_hd_display_cell_width(body_label) for _activation, body_label, _sign_text, _display_values in activation_rows),
     )
     sign_width = max(11, *(len(sign_text) for _activation, _body_label, sign_text, _display_values in activation_rows))
     gl_width = max(
         7,
         *(
-            len((BODY_RELATIONAL_GLYPHS.get("Exaltation", "") if hd_line_fixing_for_activation(_activation) == "exaltation" else "") + display_values[0])
+            len(_hd_gate_line_fixing_prefix(hd_line_fixing_for_activation(_activation)) + display_values[0])
             for _activation, _body_label, _sign_text, display_values in activation_rows
         ),
     )
@@ -367,17 +433,21 @@ def _build_hd_positions_lines(
     ]
     info_map: dict[int, list[dict[str, object]]] = {}
     for activation, body_label, sign_text, (gl_text, color_text, tone_text, base_text) in activation_rows:
-        displayed_gl_text = BODY_RELATIONAL_GLYPHS.get("Exaltation", "") + gl_text if hd_line_fixing_for_activation(activation) == "exaltation" else gl_text
+        fixing_prefix = _hd_gate_line_fixing_prefix(hd_line_fixing_for_activation(activation))
+        displayed_gl_text = fixing_prefix + gl_text
+        body_column = _hd_pad_display_column(body_label, body_width)
+        sign_column = f"{sign_text:<{sign_width}}"
+        degree_column = f"{activation.longitude:>8.3f}°"
         line_text = (
-            f"{body_label:<{body_width}}  {sign_text:<{sign_width}}  {activation.longitude:>8.3f}°  "
-            f"{(displayed_gl_text):<{gl_width}}  {color_text:<{c_width}}  {tone_text:<{t_width}}  {base_text:<{b_width}}"
+            f"{body_column}  {sign_column}  {degree_column}  "
+            f"{displayed_gl_text:<{gl_width}}  {color_text:<{c_width}}  {tone_text:<{t_width}}  {base_text:<{b_width}}"
             " ⓘ"
         )
         lines.append(line_text)
         body_start = line_text.find(body_label)
         sign_start = line_text.find(sign_text, body_start + len(body_label)) if body_start != -1 else line_text.find(sign_text)
-        gl_start = line_text.find(displayed_gl_text)
-        color_start = line_text.find(color_text, gl_start + len(gl_text))
+        gl_start = len(body_column) + len(sign_column) + len(degree_column) + 6
+        color_start = line_text.find(color_text, gl_start + len(displayed_gl_text))
         tone_start = line_text.find(tone_text, color_start + len(color_text)) if color_start != -1 else -1
         base_start = line_text.find(base_text, tone_start + len(tone_text)) if tone_start != -1 else -1
         line_entries: list[dict[str, object]] = []
@@ -414,8 +484,8 @@ def _build_hd_positions_lines(
                     "kind": "hd_gate_line",
                     "gate": int(gl_match.group(1)),
                     "line": int(gl_match.group(2)),
-                    "span_start": gl_start + gl_match.start(),
-                    "span_end": gl_start + gl_match.end(),
+                    "span_start": gl_start + len(fixing_prefix) + gl_match.start(),
+                    "span_end": gl_start + len(fixing_prefix) + gl_match.end(),
                 }
                 if first_gate_line_entry is None:
                     first_gate_line_entry = gate_line_entry
@@ -461,7 +531,7 @@ def _build_hd_positions_lines(
                     }
                 )
         if line_entries:
-            info_map[len(lines) - 1] = line_entries
+            info_map[len(lines) - 1] = _hd_qt_click_entries(line_text, line_entries)
     return lines, info_map
 
 
@@ -497,7 +567,7 @@ def _build_hd_uncertain_time_variant_lines(
     if not rows:
         return [], {}
 
-    body_width = max(len("Body"), *(len(row[0]) for row in rows))
+    body_width = max(_hd_display_cell_width("Body"), *(_hd_display_cell_width(row[0]) for row in rows))
     sign_width = max(len("Sign"), *(len(row[1]) for row in rows))
     gl_width = max(len("G/L"), *(len(row[2]) for row in rows))
     c_width = max(len("C"), *(len(row[3]) for row in rows))
@@ -513,7 +583,7 @@ def _build_hd_uncertain_time_variant_lines(
     info_map: dict[int, list[dict[str, object]]] = {}
     for body, sign, gate_line, color, tone, base in rows:
         line_text = (
-            f"{body:<{body_width}}  {sign:<{sign_width}}  {gate_line:<{gl_width}}  "
+            f"{_hd_pad_display_column(body, body_width)}  {sign:<{sign_width}}  {gate_line:<{gl_width}}  "
             f"{color:<{c_width}}  {tone:<{t_width}}  {base:<{b_width}}"
         )
         line_index = len(lines)
@@ -578,7 +648,7 @@ def _build_hd_uncertain_time_variant_lines(
                     }
                 )
         if line_entries:
-            info_map[line_index] = line_entries
+            info_map[line_index] = _hd_qt_click_entries(line_text, line_entries)
     return lines, info_map
 
 
@@ -661,7 +731,7 @@ def _render_clickable_gate_line_summary(
         cursor = 0
         for idx, line in enumerate(line_numbers):
             label = f"{gate}.{line}"
-            prefix = BODY_RELATIONAL_GLYPHS.get("Exaltation", "") if fixing_by_line.get((gate, line)) == "exaltation" else ""
+            prefix = _hd_gate_line_fixing_prefix(fixing_by_line.get((gate, line)))
             token = f"{prefix}{label}"
             parts.append(token)
             span_start = cursor + len(prefix)
