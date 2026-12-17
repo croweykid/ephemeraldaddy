@@ -26,12 +26,22 @@ class ReconstructionRequest:
     seconds_per_solution: int = 8
 
 
-def historical_roster(rows, cutoff: date):
-    """Read the established list_charts projection; do not infer absent dates."""
+def historical_roster(rows, cutoff: date, *, baseline_only=False):
+    """Read dated UID rows using the same eligibility as Similarities Analysis.
+
+    Hypothetical charts can participate in a selected cohort, but never in
+    the database comparison population. Placeholders cannot do either.
+    """
+    from ephemeraldaddy.gui.features.charts.provenance import (
+        chart_row_is_non_aggregable, chart_row_is_similarity_participant,
+    )
+
     roster = {}
     unknown = 0
     for row in rows:
-        if len(row) <= 30 or row[15] or not row[30]:
+        if len(row) <= 30 or not row[30] or not chart_row_is_similarity_participant(row):
+            continue
+        if baseline_only and chart_row_is_non_aggregable(row):
             continue
         try:
             added = date.fromisoformat(str(row[6])[:10])
@@ -229,12 +239,16 @@ def reconstruct(request: ReconstructionRequest, *, progress: Callable[[str], Non
     from ephemeraldaddy.core import db
 
     progress("Reading chart dates and legacy Trait factors…")
-    roster, unknown_dates = historical_roster(db.list_charts(), request.cutoff)
+    rows = db.list_charts()
+    roster, unknown_dates = historical_roster(rows, request.cutoff)
+    baseline_roster, _ = historical_roster(rows, request.cutoff, baseline_only=True)
     factors, skipped = exported_factors(request.profile)
     if not factors:
         raise ValueError("No supported weighted factors in this Trait.")
     if not roster:
         raise ValueError("No eligible dated charts at this cutoff.")
+    if not baseline_roster:
+        raise ValueError("No eligible dated non-hypothetical charts for the historical baseline.")
     wanted = {uid.strip().upper() for uid in request.candidate_uids if uid.strip()}
     required = {uid.strip().upper() for uid in request.required_uids if uid.strip()}
     if required - set(roster) or (wanted and required - wanted):
@@ -259,7 +273,12 @@ def reconstruct(request: ReconstructionRequest, *, progress: Callable[[str], Non
     if not vectors:
         raise ValueError("No charts could be loaded.")
     matrix = np.asarray(vectors, dtype=np.uint8)
-    baseline = matrix.mean(axis=0) * 100
+    # The historical baseline is independent of candidate restrictions and
+    # excludes hypothetical charts, even if explicitly required in a cohort.
+    baseline_indices = [i for i, uid in enumerate(uids) if uid in baseline_roster]
+    if not baseline_indices:
+        raise ValueError("No eligible historical baseline charts could be loaded.")
+    baseline = matrix[baseline_indices].mean(axis=0) * 100
     target = baseline + np.array([factor[3] for factor in factors])
     # Impossible targets are retained as residual evidence, not clipped away.
     candidate_indices = [i for i, uid in enumerate(uids) if not wanted or uid in wanted]
@@ -279,7 +298,8 @@ def reconstruct(request: ReconstructionRequest, *, progress: Callable[[str], Non
         result["charts"] = [{"uid": candidate_uids[i], "name": roster[candidate_uids[i]]}
                             for i in result.pop("indices")]
     return {"trait": request.trait_name, "cutoff": request.cutoff.isoformat(),
-            "sample_size": request.sample_size, "historical_proxy_count": len(uids),
+            "sample_size": request.sample_size, "historical_proxy_count": len(baseline_indices),
+            "hypothetical_charts_excluded_from_baseline": len(uids) - len(baseline_indices),
             "candidate_count": len(candidate_uids), "unknown_date_count": unknown_dates,
             "missing_chart_uids": missing, "requested_candidates_not_available": sorted(wanted - set(candidate_uids)),
             "skipped_factors": skipped, "factors": [
@@ -287,6 +307,6 @@ def reconstruct(request: ReconstructionRequest, *, progress: Callable[[str], Non
                  "proxy_baseline_percent": float(b), "target_percent": float(t)}
                 for f, b, t in zip(factors, baseline, target)],
             "solutions": solutions, "termination": termination,
-            "warning": "Hypotheses only: surviving pre-cutoff charts/current calculations approximate the historical baseline. "
+            "warning": "Hypotheses only: surviving pre-cutoff non-placeholder, non-hypothetical charts/current calculations approximate the historical baseline. "
                        "Edited charts, deleted charts, unknown dates, changed algorithms, omitted factors and rounded weights may affect results. "
                        "Do not treat solver alternatives as verified provenance or membership probabilities."}
