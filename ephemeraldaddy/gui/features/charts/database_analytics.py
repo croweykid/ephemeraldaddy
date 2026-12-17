@@ -250,6 +250,7 @@ from ephemeraldaddy.analysis.dnd.dnd_class_axes_v2 import (
     score_class_axes,
     score_dnd_statblock,
 )
+from ephemeraldaddy.core.lilith_mode import current_lilith_mode, visible_lilith_positions
 from ephemeraldaddy.core.chart import chart_uses_houses
 from ephemeraldaddy.analysis.human_design_reference import (
     HD_AUTHORITIES,
@@ -1613,8 +1614,8 @@ class DatabaseAnalyticsChartsMixin:
                     include = self._classify_guessed_gender(score).casefold() == label_text.casefold()
             elif chart_key == "sign_prevalence":
                 mode = str(chart_mode or getattr(self, "_prevalence_mode", "sign_prevalence"))
-                positions = getattr(chart, "positions", None) or {}
-                signs = [self._sign_from_longitude(float(lon)) for lon in positions.values()]
+                positions = visible_lilith_positions(getattr(chart, "positions", None) or {}, current_lilith_mode())
+                signs = [self._sign_from_longitude(float(lon)) for lon in positions.values() if lon is not None]
                 if mode == "elemental_prevalence":
                     element_signs = {
                         "Fire": {"Aries", "Leo", "Sagittarius"},
@@ -1627,7 +1628,7 @@ class DatabaseAnalyticsChartsMixin:
                     include = any(
                         str(get_chart_nakshatra(chart, body, float(lon))).strip()
                         == label_text
-                        for body, lon in positions.items()
+                        for body, lon in positions.items() if lon is not None
                     )
                 elif mode == "house_prevalence":
                     house_counts = _calculate_house_prevalence_counts(chart)

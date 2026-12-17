@@ -74,6 +74,7 @@ _TABLE_COLUMNS_CACHE: dict[tuple[Path, str, int], set[str]] = {}
 _DB_SESSION_ID = uuid.uuid4().hex
 
 BODY_DYNAMICS_ROLE_VALUES: set[str] = {"antagonist", "enabler", "escalator"}
+BODY_DYNAMICS_ROLE_MODE_KEY = "__lilith_mode"
 
 CHART_DB_EXPORT_LOCKED_COLUMNS: set[str] = {
     "auto_generated",
@@ -2834,15 +2835,16 @@ def _resolve_body_dynamics_roles(chart: Any) -> dict[str, str]:
     selected_mode = current_lilith_mode()
     cached_mode = getattr(chart, "_body_dynamics_roles_lilith_mode", None)
     existing_roles = _parse_body_dynamics_roles(getattr(chart, "body_dynamics_roles", None))
-    if cached_mode != selected_mode:
+    if cached_mode != selected_mode and getattr(chart, "positions", None):
         # Legacy unversioned roles, and roles calculated under a different
         # apogee, cannot serve as authoritative derived classifications.
         existing_roles = {}
         chart.planet_dynamics_scores = {}
         chart._planet_dynamics_scores_signature = None
     scores = (
-        getattr(chart, "planet_dynamics_scores", None)
-        or body_dynamics_reworked.calculate_planet_dynamics_scores(chart)
+        (getattr(chart, "planet_dynamics_scores", None)
+         if getattr(chart, "_planet_dynamics_lilith_mode", None) == selected_mode else None)
+        or body_dynamics_reworked.calculate_planet_dynamics_scores(chart, lilith_mode=selected_mode)
     )
 
     roles: dict[str, str] = {}

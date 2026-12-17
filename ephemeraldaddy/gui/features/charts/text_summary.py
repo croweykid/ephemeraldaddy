@@ -34,7 +34,6 @@ from ephemeraldaddy.core.curse_scoring import AspectRecord, MOST_CURSED_SCORE, c
 from ephemeraldaddy.core.draconic import calculate_draconic_positions, find_draconic_natal_aspects
 from ephemeraldaddy.core.lilith_mode import filter_lilith_aspects, lilith_is_eligible, visible_lilith_positions
 from ephemeraldaddy.core.ephemeris import (
-    get_lilith_display_name,
     planetary_positions,
     planetary_retrogrades,
 )
@@ -79,6 +78,7 @@ from ephemeraldaddy.gui.features.charts.presentation import (
     sign_for_longitude,
 )
 from ephemeraldaddy.core.lilith_mode import current_lilith_mode
+from ephemeraldaddy.core.body_identity import canonicalize_semantic_body_name
 from ephemeraldaddy.gui.style import CHART_DATA_DIVIDER, format_chart_header
 
 
@@ -372,11 +372,10 @@ def _aspect_body_with_sign(body: str, positions: dict[str, float]) -> str:
 def _display_body_with_glyph(body: str, *, use_lilith_alias: bool = False) -> str:
     if use_lilith_alias:
         lilith_alias = {
-            "Lilith": "⚸🌝 M. Lilith",
             "Mean Lilith": "⚸🌝 M. Lilith",
             "Osculating Lilith": "⚸🌚 O. Lilith",
             "Natural Lilith": "⚸🌜 N. Lilith",
-        }.get(str(body).strip())
+        }.get(canonicalize_semantic_body_name(body))
         if lilith_alias is not None:
             return lilith_alias
     display_body = _display_body_name(body, use_lilith_alias=use_lilith_alias)
@@ -392,15 +391,7 @@ def _display_body_with_glyph(body: str, *, use_lilith_alias: bool = False) -> st
 
 #this is redundant from "Aliases" in chart_data_output
 def _display_body_name(body: str, *, use_lilith_alias: bool = False) -> str:
-    if body == "Lilith (mean)":
-        return "Black☽ Lilith"
-    if body == "Lilith":
-        display_name = get_lilith_display_name()
-        if display_name == "Black Moon Lilith":
-            return "Black☽ Lilith"
-        if use_lilith_alias and display_name == "True Lilith":
-            return "Lilith"
-        return display_name
+    body = canonicalize_semantic_body_name(body)
     if body == "Part of Fortune":
         return "Fortune"
     return body

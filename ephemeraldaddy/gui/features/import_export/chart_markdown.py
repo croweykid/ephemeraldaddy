@@ -9,7 +9,7 @@ from ephemeraldaddy.core.astrology import sign_for_longitude
 from ephemeraldaddy.core.chart import chart_uses_houses
 from ephemeraldaddy.core.lilith_mode import filter_lilith_aspects, lilith_is_eligible
 from ephemeraldaddy.core.interpretations import PLANET_ORDER, ZODIAC_NAMES, aspect_score
-from ephemeraldaddy.core.lilith_mode import current_lilith_mode
+from ephemeraldaddy.core.lilith_mode import resolve_lilith_mode
 
 
 def _format_longitude(longitude: float) -> str:
@@ -57,8 +57,9 @@ def _aspect_label(aspect_type: str) -> str:
     return aspect_type.replace("_", " ").title()
 
 
-def build_chart_export_markdown(chart: object) -> str:
-    """Return the complete Markdown export for ``chart`` without GUI state."""
+def build_chart_export_markdown(chart: object, *, lilith_mode: str | None = None) -> str:
+    """Return a mode-specific presentation plus complete raw astronomical data."""
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     dt = getattr(chart, "dt", None)
     date_label = dt.strftime("%Y-%m-%d") if dt else "Unknown"
     time_label = (
@@ -81,6 +82,7 @@ def build_chart_export_markdown(chart: object) -> str:
         "| --- | --- |",
         f"| Name | {name} |",
         f"| Alias | {alias or '—'} |",
+        f"| Aggregate Lilith mode | {lilith_mode} |",
         f"| 🐣Date | {date_label} |",
         f"| 🐣Time | {time_label} |",
         f"| 🐣Place | {birth_place} |",
@@ -137,13 +139,8 @@ def build_chart_export_markdown(chart: object) -> str:
     if not aspects:
         lines.append("| — | — | — | — | — | — |")
     else:
-        # Transitional dependency: aspect scoring still lives in the legacy
-        # charts package. Keeping it lazy preserves this pure export module's
-        # non-Qt import path until that calculation receives its canonical home.
-        from ephemeraldaddy.gui.features.charts.metrics import (
-            calculate_dominant_planet_weights,
-        )
-        planet_weights = calculate_dominant_planet_weights(chart)
+        from ephemeraldaddy.core.chart_metrics import calculate_dominant_planet_weights
+        planet_weights = calculate_dominant_planet_weights(chart, lilith_mode=lilith_mode)
         aspects.sort(
             key=lambda aspect: aspect_score(aspect, planet_weights=planet_weights),
             reverse=True,
