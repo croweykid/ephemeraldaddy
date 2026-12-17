@@ -224,8 +224,13 @@ def test_position_click_metadata_uses_utf16_offsets(build_rows):
 
 
 @pytest.mark.parametrize("build_rows", [_crowned_and_plain_position_rows, _crowned_uncertain_rows])
-def test_position_click_metadata_matches_real_qtextcursor(build_rows):
+def test_position_click_metadata_matches_real_qtextcursor(build_rows, monkeypatch):
     qt_gui = pytest.importorskip("PySide6.QtGui")
+    qt_widgets = pytest.importorskip("PySide6.QtWidgets")
+    # QTextDocument can consult the font database, so retain a GUI application
+    # even when running the test on a display-less CI host.
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = qt_widgets.QApplication.instance() or qt_widgets.QApplication([])
     for row, entries in build_rows():
         document = qt_gui.QTextDocument()
         document.setPlainText(row)
