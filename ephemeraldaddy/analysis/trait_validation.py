@@ -95,7 +95,7 @@ def sample_roster(trait, anti=False):
     return labels, len(uids - uid_set(rows))
 
 
-def population_memberships(rows, custom_collections=()):
+def population_memberships(rows, custom_collections=(), *, with_keys=False):
     """Single metadata pass, including hierarchical tags and saved collections."""
     from ephemeraldaddy.gui.features.charts.collections import (
         DEFAULT_COLLECTION_OPTIONS, chart_belongs_to_collection,
@@ -127,7 +127,9 @@ def population_memberships(rows, custom_collections=()):
         key = ("Collection", cid)
         groups[key] = uid_set(collection.get("chart_uids", [])) & eligible
         labels[key] = str(collection.get("name") or cid)
-    return [(kind, labels[key], members) for key, members in groups.items() for kind in [key[0]]]
+    if with_keys:
+        return [(key[0], labels[key], key[1], members) for key, members in groups.items()]
+    return [(key[0], labels[key], members) for key, members in groups.items()]
 
 
 def linked_population(rows, tags, match="any"):
@@ -310,7 +312,7 @@ def association_catalog(collections):
     """Read only current UID membership, with no prediction work."""
     from ephemeraldaddy.core import db
     rows = db.trait_validation_population_rows()
-    return sorted(population_memberships(rows, collections),
+    return sorted(population_memberships(rows, collections, with_keys=True),
                   key=lambda group: (group[0], group[1].casefold()))
 
 
@@ -344,7 +346,12 @@ def compare_populations(traits, *, mode, focal_uid="", population=None, collecti
     if not eligible:
         raise ValueError("No eligible charts.")
     if mode == "population_trait":
-        kind, label, members = population
+        key_kind, key_id = population
+        current = next((group for group in population_memberships(rows, collections, with_keys=True)
+                        if (group[0], group[2]) == (key_kind, key_id)), None)
+        if current is None:
+            raise ValueError("Selected population is no longer available.")
+        kind, label, _, members = current
         members = set(members) & eligible
         if not members:
             raise ValueError("The population has no eligible charts.")
@@ -436,6 +443,6 @@ def compare_populations(traits, *, mode, focal_uid="", population=None, collecti
               "excluded_sample_uids": {uid: sorted(values) for uid, values in excluded.items()},
               "unavailable_traits": unavailable, "results": output}
     if mode == "population_trait":
-        report["population"] = {"kind": kind, "name": label, "uids": sorted(members)}
+        report["population"] = {"kind": kind, "key": key_id, "name": label, "uids": sorted(members)}
     save_run(report)
     return report
