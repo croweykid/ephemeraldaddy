@@ -56,7 +56,6 @@ class PopulationAssociationsDialog(QDialog):
         self.resize(880, 680)
         self.traits = tuple(traits)
         self.collections_snapshot = collections_snapshot
-        self.catalog = []
         self.report = None
         self.work = None
         root = QVBoxLayout(self)
@@ -69,7 +68,7 @@ class PopulationAssociationsDialog(QDialog):
             radio = QRadioButton(label)
             self.modes.addButton(radio, index)
             root.addWidget(radio)
-        self.modes.button(0).setChecked(True)
+        self.modes.button(0 if focal_uid else 1).setChecked(True)
         self.modes.idToggled.connect(lambda _id, checked: self._mode_changed() if checked else None)
         form = QFormLayout()
         root.addLayout(form)
@@ -79,8 +78,6 @@ class PopulationAssociationsDialog(QDialog):
         self.trait.setCurrentIndex(max(0, self.trait.findData(focal_uid)))
         form.addRow("Selected Trait", self.trait)
         self.population = QComboBox()
-        self.population.setEditable(True)
-        self.population.setInsertPolicy(QComboBox.NoInsert)
         form.addRow("Selected population", self.population)
         self.minimum = QSpinBox()
         self.minimum.setRange(2, 1000000)
@@ -129,6 +126,8 @@ class PopulationAssociationsDialog(QDialog):
         close = QPushButton("Close")
         close.clicked.connect(self.reject)
         foot.addWidget(close)
+        self.population.currentIndexChanged.connect(self._update_run_button)
+        self.trait.currentIndexChanged.connect(self._update_run_button)
         self.source.currentIndexChanged.connect(self._filter)
         self.polarity.currentIndexChanged.connect(self._filter)
         self.table.itemSelectionChanged.connect(
@@ -168,15 +167,16 @@ class PopulationAssociationsDialog(QDialog):
 
     def _load_catalog(self):
         collections = self.collections_snapshot()
-        self._begin(lambda cancelled, progress: validation.association_catalog(collections),
-                    self._catalog_loaded)
+        def load(cancelled, progress):
+            return [(kind, name, key, len(members)) for kind, name, key, members
+                    in validation.association_catalog(collections)]
+        self._begin(load, self._catalog_loaded)
 
     @Slot(object)
     def _catalog_loaded(self, groups):
-        self.catalog = groups
         self.population.clear()
-        for kind, name, key, members in groups:
-            self.population.addItem(f"{name} ({kind}, {len(members)} charts)", (kind, key))
+        for kind, name, key, count in groups:
+            self.population.addItem(f"{name} ({kind}, {count} charts)", (kind, key))
         self.status.setText("Choose a comparison, then scan on demand.")
 
     @Slot()
@@ -190,7 +190,7 @@ class PopulationAssociationsDialog(QDialog):
         self.details_button.setEnabled(bool(self.table.selectedItems()))
         self._mode_changed()
         if was_cancelled:
-            self.status.setText("Cancelled. No unfinished report was saved.")
+            self.status.setText("Cancelled. Completed reports are retained.")
 
     def _cancel(self):
         if self.work is not None:
@@ -238,7 +238,7 @@ class PopulationAssociationsDialog(QDialog):
         source, polarity = self.source.currentIndex(), self.polarity.currentIndex()
         def value(row):
             return row["correlation"] if correlation else (row["mean_percentile"] - 50) / 50
-        filtered = [row for row in rows
+        filtered = [(position, row) for position, row in enumerate(rows)
                     if (mode != "trait_population" or source == 0
                         or row["kind"] == ("Tag" if source == 1 else "Collection"))
                     and (polarity == 0 or (value(row) > 0 if polarity == 1 else value(row) < 0))]
@@ -250,10 +250,10 @@ class PopulationAssociationsDialog(QDialog):
             "Scored", "Eligible", "Adjusted p (approx.)",
         ])
         self.table.setRowCount(len(filtered))
-        for i, row in enumerate(filtered):
+        for i, (position, row) in enumerate(filtered):
             name = QTableWidgetItem(f"{row['name']} ({row['kind']})"
                                     if mode == "trait_population" else row["name"])
-            name.setData(_ROW_ROLE, row["uids"])
+            name.setData(_ROW_ROLE, position)
             bar = QTableWidgetItem()
             bar.setData(_BAR_ROLE, value(row))
             number = row["correlation"] if correlation else row["mean_percentile"]
@@ -262,13 +262,17 @@ class PopulationAssociationsDialog(QDialog):
                                       _number_item(None if correlation else row.get("adjusted_p_approx")))):
                 self.table.setItem(i, j, item)
         self.table.setSortingEnabled(True)
+        self.table.sortItems(2, Qt.DescendingOrder)
         self.copy_button.setEnabled(self.work is None)
 
     def _show_members(self, row, _column):
         item = self.table.item(row, 0)
         if item is None:
             return
-        uids = tuple(item.data(_ROW_ROLE) or ())
+        position = item.data(_ROW_ROLE)
+        if self.report is None or position is None:
+            return
+        uids = tuple(self.report["results"][position]["uids"])
         def task(cancelled, progress):
             from ephemeraldaddy.core import db
             labels = {}
