@@ -206,3 +206,70 @@ def test_tags_and_unmodified_rows_do_not_refresh_rankings_or_search_membership(v
     assert not view._rankings_data_dirty
     assert view._trait_search_membership is membership
     assert not queued
+
+
+def test_bottom_ranking_uses_full_persisted_population_before_limiting(view, monkeypatch):
+    index = runtime.global_trait_prediction_index()
+    monkeypatch.setattr(index, 'request_missing', lambda *a, **k: pytest.fail('Direction change queued scoring'))
+    uids = view._rankings_database_chart_uids()
+    revision = index.revision
+    assert [row['name'] for row in ranked_trait_rows(uids, view.trait, limit=1)] == ['Original']
+    assert [row['name'] for row in ranked_trait_rows(uids, view.trait, limit=1, least=True)] == ['Other']
+    assert [row['name'] for row in ranked_trait_rows(uids, view.trait, least=True)] == ['Other', 'Original']
+    assert [row['name'] for row in ranked_trait_rows(uids, view.trait, least=True, hidden_uids=['RANKTEST000002'])] == ['Original']
+    assert [row['name'] for row in ranked_trait_rows(uids, view.trait)] == ['Original', 'Other']
+    assert index.revision == revision
+
+
+def test_bottom_ranking_preserves_alphabetical_ties_and_zero_scores(monkeypatch):
+    from ephemeraldaddy.analysis import trait_rankings
+
+    rows = {
+        uid: SimpleNamespace(likelihoods={'Artist': score}, deviations={'Artist': score - 50})
+        for uid, score in [('A', 90.), ('B', 0.), ('C', 0.), ('D', 60.)]
+    }
+    labels = {'A': 'High', 'B': 'Zulu', 'C': 'Alpha', 'D': 'Middle'}
+    monkeypatch.setattr(trait_rankings, 'global_trait_prediction_index', lambda: SimpleNamespace(
+        results_for_uids=lambda uids, traits: {uid: rows[uid] for uid in uids if uid in rows}
+    ))
+    monkeypatch.setattr(db, 'prediction_chart_labels', lambda uids: {uid: labels[uid] for uid in uids})
+    trait = {'name': 'Artist'}
+    assert [row['chart_uid'] for row in ranked_trait_rows(rows, trait, least=True, limit=2)] == ['C', 'B']
+    assert [row['chart_uid'] for row in ranked_trait_rows(rows, trait, limit=2)] == ['A', 'D']
+    assert ranked_trait_rows(rows, trait, least=True, limit=0) == []
+    assert [row['chart_uid'] for row in ranked_trait_rows(['A', 'D'], trait, least=True, limit=1)] == ['D']
+
+
+def test_ranking_direction_has_independent_pagination():
+    visible_limit = _method(_RANKINGS, '_rankings_trait_visible_limit', {})
+    owner = SimpleNamespace(_rankings_trait_is_bottom=lambda: False)
+    assert visible_limit(owner, 'Artist') == 10
+    owner._rankings_trait_visible_limits[(False, 'Artist')] = 30
+    owner._rankings_trait_is_bottom = lambda: True
+    assert visible_limit(owner, 'Artist') == 10
+    owner._rankings_trait_visible_limits[(True, 'Artist')] = 20
+    owner._rankings_trait_is_bottom = lambda: False
+    assert visible_limit(owner, 'Artist') == 30
+    owner._rankings_trait_is_bottom = lambda: True
+    assert visible_limit(owner, 'Artist') == 20
+
+
+def test_ranking_display_passes_direction_before_limit():
+    display = _method(_RANKINGS, '_rankings_traits_rows_for_display', {})
+    def ranked(**kwargs):
+        assert kwargs['least'] is True
+        assert kwargs['limit'] == 11
+        return [{'chart_uid': str(n)} for n in range(11)]
+    owner = SimpleNamespace(_rankings_trait_visible_limit=lambda name: 10,
+                            _rankings_trait_is_bottom=lambda: True,
+                            _rankings_traits_chart_rankings=ranked)
+    rows, has_more = display(owner, chart_uids=('A',), trait_signature=(),
+                            selected_trait_name='Artist', database_values={}, cache_complete=True)
+    assert len(rows) == 10 and has_more
+
+
+def test_ranking_bottom_heading_reflects_actual_count():
+    render = _method(_RANKINGS, '_render_rankings_traits_html', {})
+    owner = SimpleNamespace(_rankings_trait_is_bottom=lambda: True,
+                            _render_traits_distribution_rankings_html=lambda *a, **kw: 'Top 10 <b>Artist</b>')
+    assert render(owner, 'Artist', [{}] * 3, cache_warmed=True, parsed_percent=100) == 'Bottom 3 <b>Artist</b>'
