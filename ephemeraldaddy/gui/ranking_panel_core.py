@@ -128,7 +128,7 @@ class RankingsPanelMixin:
         # the filtered/ordered rows rendered by ``_populate_list``. Keep the
         # initial refresh pending until the panel is actually visible.
         self._rankings_data_dirty = True
-        self._rankings_trait_visible_limits: dict[str, int] = {}
+        self._rankings_trait_visible_limits: dict[tuple[bool, str], int] = {}
         self._rankings_sign_visible_limits: dict[tuple[bool, str], int] = {}
         self._rankings_traits_sorted_order_cache: dict[
             tuple[object, ...], tuple[int, tuple[dict[str, Any], ...]]
@@ -147,7 +147,15 @@ class RankingsPanelMixin:
         trait_row_layout = QHBoxLayout(trait_row)
         trait_row_layout.setContentsMargins(0, 0, 0, 0)
         trait_row_layout.setSpacing(6)
-        trait_label = QLabel("Top charts for trait:")
+        self.rankings_trait_direction_combo = QComboBox()
+        self.rankings_trait_direction_combo.addItem("Top", False)
+        self.rankings_trait_direction_combo.addItem("Bottom", True)
+        self.rankings_trait_direction_combo.setToolTip("Rank charts from highest or lowest trait match.")
+        self.rankings_trait_direction_combo.currentIndexChanged.connect(
+            self._on_rankings_trait_direction_changed
+        )
+        trait_row_layout.addWidget(self.rankings_trait_direction_combo)
+        trait_label = QLabel("for trait:")
         trait_label.setStyleSheet("color: #cfcfcf; font-size: 8pt;")
         trait_row_layout.addWidget(trait_label)
         self.rankings_trait_combo = QComboBox()
@@ -399,6 +407,8 @@ class RankingsPanelMixin:
             ).lower().split()
             if part
         ) or "ranking"
+        if section == "traits" and self._rankings_trait_is_bottom():
+            filename_prefix = "bottom-trait-ranking"
         default_name = f"{filename_prefix}-{filename_token}.png"
         save_path, _selected_filter = QFileDialog.getSaveFileName(
             self,
@@ -488,6 +498,10 @@ class RankingsPanelMixin:
     def _normalize_rankings_chart_uid(raw_uid: object) -> str:
         return str(raw_uid or "").strip().upper()
 
+    def _rankings_trait_is_bottom(self) -> bool:
+        combo = getattr(self, "rankings_trait_direction_combo", None)
+        return isinstance(combo, QComboBox) and combo.currentData() is True
+
     def _rankings_trait_visible_limit(self, trait_name: str) -> int:
         trait_name = str(trait_name or "").strip()
         if not trait_name:
@@ -497,11 +511,11 @@ class RankingsPanelMixin:
             limits = {}
             self._rankings_trait_visible_limits = limits
         try:
-            current_limit = int(limits.get(trait_name, 10))
+            current_limit = int(limits.get((self._rankings_trait_is_bottom(), trait_name), 10))
         except (TypeError, ValueError):
             current_limit = 10
         current_limit = max(10, current_limit)
-        limits[trait_name] = current_limit
+        limits[(self._rankings_trait_is_bottom(), trait_name)] = current_limit
         return current_limit
 
     def _rankings_sign_visible_limit(self, selected_sign: str, *, least: bool) -> int:
@@ -653,10 +667,10 @@ class RankingsPanelMixin:
             and cached_chart_token == current_chart_token
         )
 
-    def _rankings_traits_chart_rankings(self, *, chart_uids: tuple[str, ...], trait_signature: tuple[tuple[str, str, str], ...], selected_trait_name: str, database_values: dict[str, float], limit: int | None = None, cache_complete: bool = False) -> list[dict[str, Any]]:
+    def _rankings_traits_chart_rankings(self, *, chart_uids: tuple[str, ...], trait_signature: tuple[tuple[str, str, str], ...], selected_trait_name: str, database_values: dict[str, float], limit: int | None = None, cache_complete: bool = False, least: bool = False) -> list[dict[str, Any]]:
         from ephemeraldaddy.analysis.trait_rankings import ranked_trait_rows
         trait = next((t for t in list_traits(active_only=True) if t["name"] == selected_trait_name), None)
-        return ranked_trait_rows(chart_uids, trait, hidden_uids=getattr(self, "_hidden_chart_uids", ()), limit=limit) if trait else []
+        return ranked_trait_rows(chart_uids, trait, hidden_uids=getattr(self, "_hidden_chart_uids", ()), limit=limit, least=least) if trait else []
 
     def _rankings_traits_rows_for_display(
         self,
@@ -675,6 +689,7 @@ class RankingsPanelMixin:
             database_values=database_values,
             limit=visible_limit + 1,
             cache_complete=cache_complete,
+            least=self._rankings_trait_is_bottom(),
         )
         return candidate_rows[:visible_limit], len(candidate_rows) > visible_limit
 
@@ -693,9 +708,14 @@ class RankingsPanelMixin:
             cache_warmed=cache_warmed,
             parsed_percent=parsed_percent,
         )
-        if selected_trait_name and rankings and len(rankings) != 10:
+        direction = "Bottom" if self._rankings_trait_is_bottom() else "Top"
+        if selected_trait_name and rankings:
             rendered = rendered.replace(
-                "Top 10 <b>", f"Top {len(rankings)} <b>", 1
+                "Top 10 <b>", f"{direction} {len(rankings)} <b>", 1
+            )
+        elif selected_trait_name and not cache_warmed:
+            rendered = rendered.replace(
+                "Top chart matches for <b>", f"{direction} chart matches for <b>", 1
             )
         return rendered
 
@@ -710,10 +730,17 @@ class RankingsPanelMixin:
         if not isinstance(limits, dict):
             limits = {}
             self._rankings_trait_visible_limits = limits
-        limits[selected_trait_name] = (
+        limits[(self._rankings_trait_is_bottom(), selected_trait_name)] = (
             self._rankings_trait_visible_limit(selected_trait_name) + 10
         )
+        self._refresh_rankings_trait_display(selected_trait_name)
 
+    def _on_rankings_trait_direction_changed(self, _index: int) -> None:
+        selected_trait_name = str(self.rankings_trait_combo.currentData() or "").strip()
+        self._refresh_rankings_trait_display(selected_trait_name)
+
+    def _refresh_rankings_trait_display(self, selected_trait_name: str) -> None:
+        # Use the running job for the current scope, without restarting scoring.
         active_job = getattr(self, "_rankings_traits_active_job", None)
         token = getattr(self, "_rankings_traits_worker_token", None)
         if active_job is not None and token is not None:
@@ -721,6 +748,8 @@ class RankingsPanelMixin:
             if (
                 isinstance(active_thread, QThread)
                 and active_thread.isRunning()
+                and active_job[2] == token
+                and not active_thread.isInterruptionRequested()
                 and str(token[0]) == selected_trait_name
             ):
                 self._rankings_traits_last_live_progress_key = None
@@ -1103,7 +1132,7 @@ class RankingsPanelMixin:
 
         safe_trait = html.escape(trait_name)
         self._set_rankings_traits_html(
-            f"<span style='color:#9a9a9a;'>Calculating top chart matches for "
+            f"<span style='color:#9a9a9a;'>Calculating {'bottom' if self._rankings_trait_is_bottom() else 'top'} chart matches for "
             f"<b>{safe_trait}</b>… {parsed_value:.0f}% of DB parsed.</span>",
             has_more=False,
         )
