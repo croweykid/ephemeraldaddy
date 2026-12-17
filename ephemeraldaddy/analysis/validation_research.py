@@ -28,13 +28,8 @@ def load_scores(trait, *, outside=False, cancelled=lambda: False, progress=lambd
         len(counts) > 1 and counts[1] > len(anti))
     if outside and not known:
         raise ValueError("Original sample membership is incomplete.")
-    rows = db.trait_validation_population_rows()
-    from ephemeraldaddy.gui.features.charts.provenance import (
-        is_hypothetical_chart_type, is_placeholder_chart_type,
-    )
-    rows = [row for row in rows if not is_hypothetical_chart_type(row["chart_type"])
-            and not is_placeholder_chart_type(row["chart_type"])
-            and (not outside or row["chart_uid"] not in positive | anti)]
+    rows = [row for row in v.eligible_population_rows()
+            if not outside or row["chart_uid"] not in positive | anti]
     uids = sorted({row["chart_uid"] for row in rows})
     index = global_trait_prediction_index()
     scores = {}
