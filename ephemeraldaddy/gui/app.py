@@ -1595,7 +1595,7 @@ from ephemeraldaddy.gui.features.charts.chart_predictor_quiz import (
     create_chart_predictor_quiz_dialog,
 )
 from ephemeraldaddy.gui.features.chart_editor.segmented_time_edit import SegmentedTimeEdit
-from ephemeraldaddy.gui.features.settings.traits import populate_traits_settings_layout
+from ephemeraldaddy.gui.settings.modules.trait_validation import populate_traits_tabs
 from ephemeraldaddy.gui.settings.modules.ocean_predictor import (
     OceanPredictorSettingsController,
     configure_ocean_predictor_from_settings,
@@ -17263,11 +17263,6 @@ class ManageChartsDialog(
         self._settings_property_manager_widget = manager_widget
         property_tabs = QTabWidget(self._settings_dialog or self)
         property_tabs.addTab(manager_widget, "Properties")
-        traits_widget = QWidget(property_tabs)
-        traits_layout = QVBoxLayout(traits_widget)
-        traits_layout.setContentsMargins(8, 8, 8, 8)
-        populate_traits_settings_layout(self, traits_layout)
-        property_tabs.addTab(traits_widget, "Traits")
         self._settings_property_manager_tabs = property_tabs
         section_layout.addWidget(property_tabs)
 
@@ -21265,6 +21260,8 @@ class ManageChartsDialog(
             fill_available_height=True,
         )
         self._populate_settings_property_manager_section(property_manager_section)
+        traits_section = self._add_settings_collapsible_section(content_layout, "Traits", fill_available_height=True)
+        populate_traits_tabs(self, traits_section)
 
         add_database_info_settings_section(self, content_layout)
 
