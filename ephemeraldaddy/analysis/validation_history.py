@@ -156,3 +156,24 @@ def dashboard_rows(traits, *, cancelled=lambda: False):
                        coverage=f"{len(report.get('scored_uids', []))}/{len(report.get('eligible_uids', []))}")
         output.append(row)
     return output
+
+
+def bundled_summary_for_trait(trait, catalog=None):
+    """Optional publisher evidence, never merged into local review metadata.
+
+    The release catalog is keyed by permanent Trait UID; edited definitions
+    cannot inherit an unqualified validation summary. No data is fabricated.
+    """
+    if catalog is None:
+        path = Path(__file__).with_name("default_trait_validation.json")
+        if not path.is_file():
+            return None
+        catalog = json.loads(path.read_text(encoding="utf-8"))
+    uid = str(trait.get("uid") or trait.get("trait_uid") or "")
+    summary = catalog.get(uid)
+    if not isinstance(summary, Mapping) or summary.get("summary_version") != 1:
+        return None
+    if summary.get("trait_uid") != uid:
+        return None
+    return {"summary": dict(summary),
+            "definition_matches": summary.get("definition_signature") == trait_definition_signature(trait)}
