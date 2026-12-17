@@ -402,3 +402,37 @@ def test_saved_chart_details_refresh_even_when_predictions_fail(app, monkeypatch
     assert "Stored norm unavailable" in dialog.status_label.text()
     dialog.close()
     assert saved[0] == [{"chart_uid": "A", "name": "Current name", "value": 4}]
+
+
+def test_insufficient_info_checkbox_preserves_other_legacy_ratings(app):
+    saved = []
+    entries = [{"chart_uid": "A", "name": "A", "value": 5},
+               {"chart_uid": "B", "name": "B", "value": 3},
+               {"chart_uid": "C", "name": "C", "value": None, "insufficient_info": True}]
+    dialog = ui.RateAccuracyDialog(
+        trait_name="T", entries=entries,
+        query=lambda progress, cancelled: entries,
+        save=lambda entries: saved.append(copy.deepcopy(entries)),
+        trait_profile={"sample_uids": ["A"]},
+    )
+    dialog.show()
+    finish_query(app, dialog)
+    assert dialog.inputs["A"].text() == "5"
+    assert dialog.inputs["B"].text() == "3"
+    assert dialog.insufficient_checks["C"].isChecked()
+    assert not dialog.inputs["C"].isEnabled()
+    assert "4.00 / 5" in dialog.average_label.text()
+    assert "3.00 / 5" in dialog.out_of_sample_label.text()
+    dialog.insufficient_checks["B"].setChecked(True)
+    assert dialog.inputs["B"].text() == ""
+    assert not dialog.inputs["B"].isEnabled()
+    assert "5.00 / 5" in dialog.average_label.text()
+    assert "unrated" in dialog.out_of_sample_label.text()
+    dialog.insufficient_checks["C"].setChecked(False)
+    dialog.inputs["C"].setText("2")
+    dialog.close()
+    assert saved[0][0]["value"] == 5
+    assert saved[0][1]["insufficient_info"] is True
+    assert saved[0][1]["value"] is None
+    assert saved[0][2]["value"] == 2
+    assert "insufficient_info" not in saved[0][2]
