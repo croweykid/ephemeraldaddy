@@ -4,44 +4,40 @@
 #=========================================================================================================================
 #=========================================================================================================================
 
-# WIN USERS: Setting up & running for the first time in Terminal
+# WIN USERS: Double-click source launcher (recommended)
 -----------------------------------
-1. Windows is fussy about using python 3.11 for some reason. As of this writing, the current version is Python 3.14. You should get the Python Install Manager here: https://www.python.org/downloads/release/python-3110/ - install it. Note: it probably won't automatically install 3.11; it'll just install the most recent Python release.
+1. Extract the entire repository ZIP to a writable folder, such as Documents.
+2. Double-click Launch EphemeralDaddy.vbs in the extracted folder. File Explorer
+   may hide the .vbs extension; this is a Windows Script Host file.
+3. If Python 3.11 is missing, use the guided link to the official Windows
+   installer (64-bit), complete the installation, and retry in the dialog.
+4. Approve setup. It creates or reuses a virtual environment and installs
+   packages with a status dialog. The app opens automatically on success.
+5. Later, double-click the same launcher. Dependencies are checked again only
+   if requirements.txt changes or the setup record is missing.
 
-2. Open Terminal & type: cd ~/Documents/ephemeraldaddy #or wherever you put your ephemeraldaddy download - this needs to get you to the parent folder (yes, there is a nested child folder called 'ephemeraldaddy' - you want the parent!)
+Your database and settings are separate from the source folder. No existing
+environment is deleted. Logs are in .logs; failed installation can be retried
+by reopening the launcher. To force a dependency check, delete
+.ephemeraldaddy-windows-requirements inside the selected environment.
+If a setup was forcibly terminated, remove .logs\windows-setup.lock only
+after verifying no other setup is running.
+Windows Script Host is required. If disabled by policy, use the packaged
+Windows release or the existing CMD developer fallback; do not disable security
+controls to run this launcher. Keep the file in the extracted source folder,
+or create a desktop shortcut to it.
 
-3. In Terminal, type: py list
-py -V:3.11 --version #if it shows as installed, proceed to step 5. If not, proceed to step 4.
-
-4. py install 3.11 #tells your shiny new Python Manager to install 3.11
-
-5. py -V:3.11 -m venv venv #creates a virtual environment for Python 3.11 in the Ephemeral Daddy parent folder. If you need to first remove an old venv, run "rmdir /s /q venv" first (without the quotes).
-
+# WIN USERS: Manual Terminal fallback
+-----------------------------------
+cd /d C:\path\to\ephemeraldaddy
+py -3.11 -m venv venv
 venv\Scripts\activate
-python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
-python -m ephemeraldaddy.gui.app
+python -m ephemeraldaddy.gui.bootstrap
 
-
-# WIN USERS: Subsequent runs
------------------------------------
-If you've restarted your machine since the last time you ran the app:
-1. py -V:3.11 -m venv venv
-2. venv\Scripts\activate
-3. python -m pip install --upgrade pip
-4. python -m pip install -r requirements.txt
-5. python -m ephemeraldaddy.gui.app or python -m ephemeraldaddy.gui.bootstrap
-
-If you *haven't* restarted your machine since the last time you ran the app, you should be able to just use:
-1. py -V:3.11 -m venv venv
-2. python -m ephemeraldaddy.gui.app or python -m ephemeraldaddy.gui.bootstrap
-
-or just:
-venv\Scripts\activate
-python -m ephemeraldaddy.gui.app
-
-# Optional Windows one-command launcher (recommended):
-run_ephemeraldaddy_windows.cmd
+For subsequent runs, reuse the same venv:
+venv\Scripts\python.exe -m ephemeraldaddy.gui.bootstrap
+Or double-click run_ephemeraldaddy_windows.cmd for the existing console launcher.
 
 #==================================================================
 # MAC USERS: First-time double-click setup (recommended)
