@@ -117,3 +117,42 @@ def export_summary(report):
             "reference_count": len(report["reference_uids"]), "reference_scored": report["reference_scored"],
             "results": report["results"],
             "interpretation": "Publisher-provided reference-population results; not independent scientific validation."}
+
+
+def dashboard_rows(traits, *, cancelled=lambda: False):
+    """Use completed reports only; do not start analytical work from Settings."""
+    from ephemeraldaddy.analysis.trait_validation import storage_directory, trait_uid
+    from ephemeraldaddy.core import db
+    context = scoring_context()
+    sequence = db.latest_chart_change_sequence()
+    latest = {}
+    for path in (storage_directory() / "runs").glob("*.json"):
+        if cancelled():
+            return []
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+            if report.get("kind") != "retrieval":
+                continue
+            uid = report.get("trait_uid")
+            # Prefer independent retrieval; retain its precise scope and date.
+            key = (bool(report.get("outside_samples")), report.get("created_at", ""))
+            if uid not in latest or key > latest[uid][0]:
+                latest[uid] = key, report
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    output = []
+    for trait in traits:
+        uid = trait_uid(trait)
+        row = {"uid": uid, "name": trait["name"], "accuracy": trait.get("perceived_accuracy"),
+               "lift": None, "reference": 0, "status": "Unverified", "outside": False,
+               "date": "", "coverage": ""}
+        if uid in latest:
+            report = latest[uid][1]
+            threshold = next((r for r in report.get("results", []) if r["threshold"] == 10), None)
+            row.update(lift=threshold["times_chance"] if threshold else None,
+                       reference=report.get("reference_scored", 0),
+                       status=report_status(report, traits, context, sequence),
+                       outside=bool(report.get("outside_samples")), date=report.get("created_at", ""),
+                       coverage=f"{len(report.get('scored_uids', []))}/{len(report.get('eligible_uids', []))}")
+        output.append(row)
+    return output
