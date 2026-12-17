@@ -434,12 +434,15 @@ def _selected_trait_metadata(owner: Any) -> dict[str, Any] | None:
 
 
 def on_trait_rate_accuracy_clicked(owner: Any) -> None:
+    trait = _selected_trait_metadata(owner)
+    if trait is not None:
+        rate_trait_accuracy(owner, trait)
+
+
+def rate_trait_accuracy(owner: Any, trait: dict[str, Any]) -> None:
+    """Open the existing review dialog for an explicit permanent Trait."""
     from ephemeraldaddy.analysis.trait_reviews import save_trait_review
     from ephemeraldaddy.gui.settings.modules.trait_reviews import RateAccuracyDialog
-
-    trait = _selected_trait_metadata(owner)
-    if trait is None:
-        return
 
     def save(entries: list[dict[str, Any]]) -> None:
         save_trait_review(trait, chart_accuracy_rankings=entries)
