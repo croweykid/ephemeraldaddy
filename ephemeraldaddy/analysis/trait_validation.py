@@ -280,3 +280,162 @@ def run_validation(trait, *, kind, collections=(), minimum=20, outside=False,
         return None
     save_run(report)
     return report
+
+
+def rank_correlation(left, right):
+    """Spearman correlation using fresh midranks on the common covered charts."""
+    common = sorted(left.keys() & right.keys())
+    if len(common) < 2:
+        return None, common
+    a = percentiles({uid: left[uid] for uid in common})
+    b = percentiles({uid: right[uid] for uid in common})
+    av = [a[uid] - 50 for uid in common]
+    bv = [b[uid] - 50 for uid in common]
+    denom = math.sqrt(math.fsum(x*x for x in av) * math.fsum(y*y for y in bv))
+    if not denom:
+        return None, common
+    return max(-1.0, min(1.0, math.fsum(x*y for x, y in zip(av, bv)) / denom)), common
+
+
+def _adjust_p_values(rows):
+    ordered = sorted((r for r in rows if r.get("p_approx") is not None),
+                     key=lambda r: r["p_approx"])
+    adjusted = 1.0
+    for i in range(len(ordered) - 1, -1, -1):
+        adjusted = min(adjusted, ordered[i]["p_approx"] * len(ordered) / (i + 1))
+        ordered[i]["adjusted_p_approx"] = adjusted
+
+
+def association_catalog(collections):
+    """Read only current UID membership, with no prediction work."""
+    from ephemeraldaddy.core import db
+    rows = db.trait_validation_population_rows()
+    return sorted(population_memberships(rows, collections),
+                  key=lambda group: (group[0], group[1].casefold()))
+
+
+def compare_populations(traits, *, mode, focal_uid="", population=None, collections=(),
+                        minimum=20, outside=False, cancelled=lambda: False,
+                        progress=lambda _: None):
+    """One shared batch read for cross-Trait comparisons, never warm the cache.
+
+    Populations are frozen at scan time; rank correlation uses pairwise complete
+    cases. Outside-sample mode excludes the recorded samples of BOTH Traits
+    for a Trait-to-Trait comparison. Coverage is explicit in every result.
+    """
+    from ephemeraldaddy.core import db
+    from ephemeraldaddy.analysis.trait_prediction_index import global_trait_prediction_index
+    from ephemeraldaddy.core.prediction_norms import prediction_norms_reference
+    if mode not in ("trait_population", "population_trait", "trait_trait"):
+        raise ValueError("Unknown comparison mode.")
+    by_uid = {trait_uid(t): t for t in traits}
+    focal = by_uid.get(focal_uid)
+    if mode != "population_trait" and focal is None:
+        raise ValueError("Select a Trait.")
+    if mode == "trait_population":
+        report = run_validation(focal, kind="associations", collections=collections,
+                                minimum=minimum, outside=outside,
+                                cancelled=cancelled, progress=progress)
+        return report
+    if mode == "population_trait" and not population:
+        raise ValueError("Select a population.")
+    rows = db.trait_validation_population_rows()
+    eligible = {row["chart_uid"] for row in rows}
+    if not eligible:
+        raise ValueError("No eligible charts.")
+    if mode == "population_trait":
+        kind, label, members = population
+        members = set(members) & eligible
+        if not members:
+            raise ValueError("The population has no eligible charts.")
+    excluded, unavailable = {}, []
+    for uid, trait in by_uid.items():
+        profile = trait["profile"]
+        positive = uid_set(sample_uids_for_profile(profile))
+        anti = uid_set(antisample_uids_for_profile(profile))
+        counts = trait.get("samples") or []
+        if outside and (not positive or (counts and counts[0] > len(positive))
+                        or (len(counts) > 1 and counts[1] > len(anti))):
+            unavailable.append({"trait_uid": uid, "name": trait["name"],
+                                "reason": "Original sample membership incomplete"})
+            continue
+        excluded[uid] = (positive | anti) if outside else set()
+    if mode == "trait_trait" and focal_uid not in excluded:
+        raise ValueError("Selected Trait has incomplete original sample membership.")
+    selected = [t for uid, t in by_uid.items() if uid in excluded]
+    if not selected:
+        raise ValueError("No eligible Trait definitions.")
+    # Archived Traits can still have saved predictions, but are not automatically
+    # calculated. Use permanent UIDs for model identity; names are index keys.
+    name_to_uid = {t["name"]: trait_uid(t) for t in selected}
+    if len(name_to_uid) != len(selected):
+        raise ValueError("Duplicate Trait names prevent an unambiguous prediction-index lookup.")
+    snapshot = prediction_norms_reference()
+    scores = {uid: {} for uid in excluded}
+    uids = sorted(eligible)
+    index = global_trait_prediction_index()
+    # Limit transient DB rows; do not hydrate charts or invoke score computation.
+    for start in range(0, len(uids), 256):
+        if cancelled():
+            return None
+        batch = index.results_for_uids(uids[start:start + 256], selected, snapshot=snapshot)
+        for chart_uid, result in batch.items():
+            for name, score in result.deviations.items():
+                uid = name_to_uid.get(name)
+                if (uid is not None and name not in result.stale_trait_names
+                        and chart_uid not in excluded[uid] and math.isfinite(score)):
+                    scores[uid][chart_uid] = score
+        progress(f"Reading saved predictions: {min(start + 256, len(uids)):,}/{len(uids):,}")
+    if not any(scores.values()):
+        raise ValueError("No current saved predictions. Calculate predictions/DB norms first.")
+    if mode == "trait_trait" and not scores[focal_uid]:
+        raise ValueError("No current saved predictions for the selected Trait.")
+    output = []
+    for uid, values in scores.items():
+        if cancelled():
+            return None
+        trait = by_uid[uid]
+        if mode == "population_trait":
+            ranks = percentiles(values)
+            target = members - excluded[uid]
+            matches = association_rows(ranks, [("Trait", trait["name"], target)], minimum)
+            if not matches:
+                unavailable.append({"trait_uid": uid, "name": trait["name"],
+                                    "reason": "Insufficient scored reference or comparison population"})
+                continue
+            result = matches[0]
+            result["trait_uid"] = uid
+            result["eligible_count"] = len(eligible - excluded[uid])
+            result["scored_count"] = len(values)
+            output.append(result)
+        elif uid != focal_uid:
+            rho, common = rank_correlation(scores[focal_uid], values)
+            if len(common) < minimum or rho is None:
+                unavailable.append({"trait_uid": uid, "name": trait["name"],
+                                    "reason": "Insufficient shared coverage or constant scores"})
+                continue
+            output.append({"kind": "Trait", "name": trait["name"], "trait_uid": uid,
+                           "correlation": rho, "count": len(common),
+                           "population_count": len(eligible - excluded[uid] - excluded[focal_uid]),
+                           "uids": common})
+    if mode == "population_trait":
+        _adjust_p_values(output)
+        output.sort(key=lambda r: (-abs(r["mean_percentile"] - 50), r["name"].casefold()))
+    else:
+        output.sort(key=lambda r: (-abs(r["correlation"]), r["name"].casefold()))
+    if cancelled():
+        return None
+    report = {"version": 1, "kind": "associations", "mode": mode,
+              "trait_uid": focal_uid if mode == "trait_trait" else "",
+              "trait": focal["name"] if mode == "trait_trait" else label,
+              "created_at": datetime.now(timezone.utc).isoformat(),
+              "outside_samples": outside, "minimum": minimum,
+              "eligible_uids": uids, "norm_snapshot_id": str(snapshot.get("snapshot_id") or ""),
+              "definitions": {uid: trait_definition_signature(by_uid[uid]) for uid in scores},
+              "prediction_scores_by_trait": scores,
+              "excluded_sample_uids": {uid: sorted(values) for uid, values in excluded.items()},
+              "unavailable_traits": unavailable, "results": output}
+    if mode == "population_trait":
+        report["population"] = {"kind": kind, "name": label, "uids": sorted(members)}
+    save_run(report)
+    return report
