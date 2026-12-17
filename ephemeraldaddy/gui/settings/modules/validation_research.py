@@ -309,11 +309,29 @@ def launch_assessment(parent, trait, legacy_callback):
                       cohort_percentiles=frozen["ranks"], ratings=saved,
                       results=research.review_results(saved, frozen["ranks"]))
         validation.save_run(report)
-        r = report["results"]
-        return f"Saved independent assessment: {_number(r['mean'])} / 5 · {r['rated']}/{r['total']} rated · {r['insufficient']} insufficient info"
-    result = _TaskDialog("Assessment saved separately", finish, parent)
+        return report
+    result = AssessmentResultsDialog("Assessment saved separately", finish, parent)
     result.exec()
     result.deleteLater()
+
+
+class AssessmentResultsDialog(_TaskDialog):
+    @Slot(object)
+    def _result(self, report):
+        if report is None:
+            return
+        self.result_data = report
+        r = report["results"]
+        self.status.setText(f"Saved independently · {_number(r['mean'])} / 5 · "
+                            f"{r['rated']}/{r['total']} rated · {r['insufficient']} insufficient info")
+        self.output.setPlainText("Mean rating by prediction decile; blank bins had no assessable ratings.\n"
+            + "\n".join(f"{i*10}–{(i+1)*10}%: {_number(value)} ({r['decile_counts'][i]} rated)"
+                        for i,value in enumerate(r["decile_means"])))
+        self.layout().insertWidget(1, ResearchPlot(title="Accuracy across prediction deciles",
+            x_label="Prediction percentile", y_label="Mean rating /5", y_max=5,
+            series=[("#bda0e4", [(i*10+5, value, None)
+                                  for i,value in enumerate(r["decile_means"])], True)]))
+
 
 
 class DashboardDialog(_TaskDialog):
