@@ -792,3 +792,23 @@ def test_inflight_trait_mode_change_rejects_persistence_and_cache(population, mo
         assert index.results_for_uids([uid], traits)[uid].likelihoods == {"Artist": 91., "Builder": 91.}
     finally:
         configure_lilith_mode(previous)
+
+
+def test_mode_change_during_persistence_preflight_rejects_old_signature(population, monkeypatch):
+    from ephemeraldaddy.core.lilith_mode import configure_lilith_mode, current_lilith_mode, capture_lilith_selection
+    index, traits, charts, _, _ = population
+    previous = current_lilith_mode()
+    chart = next(iter(charts.values()))
+    try:
+        configure_lilith_mode("Osculating Lilith")
+        selection = capture_lilith_selection()
+        signature = chart_prediction_signature(chart, lilith_mode=selection[0])
+        scores = index.chart_likelihoods(chart, traits, chart_signature=signature, selection=selection)
+        def verify_saved(uid):
+            configure_lilith_mode("Mean Lilith")
+            return copy.deepcopy(chart)
+        monkeypatch.setattr(db, "load_chart_by_uid", verify_saved)
+        assert not index.persist_scores(chart, traits, scores, chart_signature=signature, selection=selection)
+        assert not db.get_chart_trait_likelihoods(chart.chart_uid)
+    finally:
+        configure_lilith_mode(previous)

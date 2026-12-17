@@ -551,16 +551,16 @@ class TraitPredictionIndex:
                 self.refresh_uids(scoped_uids, needed, should_cancel=should_cancel, notify=False, progress=group_progress, reuse_matching_scores=True)
                 processed += len(scoped_uids)
             cached = self.results_for_uids(uids, active)
-            if missing:
+            if missing and capture_lilith_selection() == selection:
                 self._publish(missing, active)
-        elif missing:
+        elif missing and not should_cancel():
             # Existing worker queue owns scoring; no window crosses it.
             for scoped_uids, needed in groups.values():
                 self.request_refresh(scoped_uids, needed, reuse_matching_scores=True)
         names = [str(t["name"]) for t in active]
         complete = {uid: result for uid, result in cached.items()
                     if set(names) <= result.likelihoods.keys() and not result.stale_policy_trait_names}
-        if should_cancel():
+        if capture_lilith_selection() != selection:
             complete = {}
         parsed = len(complete)
         if progress and (not should_cancel or not should_cancel()):
