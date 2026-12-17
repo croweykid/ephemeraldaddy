@@ -70,7 +70,8 @@ class LegacyTraitReconstructionDialog(QDialog):
         self.cutoff.setDisplayFormat("yyyy-MM-dd")
         form.addRow("Date added on or before:", self.cutoff)
         self.size = QSpinBox()
-        self.size.setRange(1, 100000)
+        self.size.setRange(0, 100000)
+        self.size.setSpecialValueText("Unknown — enter size")
         form.addRow("Original positive sample size:", self.size)
         self.candidates = QLineEdit()
         self.candidates.setPlaceholderText("Optional UID list; blank = all pre-cutoff charts")
@@ -199,7 +200,7 @@ class LegacyTraitReconstructionDialog(QDialog):
             return
         item = self._traits[index]
         samples = item.get("samples", [])
-        self.size.setValue(int(samples[0]) if samples and samples[0] > 0 else 1)
+        self.size.setValue(int(samples[0]) if samples and samples[0] > 0 else 0)
         cutoff = LEGACY_UID_CUTOFF
         try:
             cutoff = min(cutoff, date.fromisoformat(str(item["profile"].get("exported_at", ""))[:10]))
@@ -216,6 +217,9 @@ class LegacyTraitReconstructionDialog(QDialog):
     @Slot()
     def _start(self):
         if self._worker is not None or self.trait.currentIndex() < 0:
+            return
+        if self.size.value() < 1:
+            self.status.setText("Enter the original positive sample size before running.")
             return
         item = self._traits[self.trait.currentIndex()]
         self._report = None
