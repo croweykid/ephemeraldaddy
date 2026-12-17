@@ -348,8 +348,10 @@ class TraitValidationPanel(QWidget):
         self.title.setText(trait["name"] if trait else "All Traits")
         self.description.setText(trait.get("description", "") if trait else
                                  f"{len(self.traits)} Traits. Select an individual Trait to run an analysis.")
-        for control in (self.sample, self.anti, self.links, *self.tools):
+        for control in (self.sample, self.anti, self.links, *self.tools[1:]):
             control.setVisible(trait is not None)
+        # Population → Traits is also available from the All Traits roster.
+        self.tools[0].setVisible(bool(self.traits))
         self.rating.setVisible(trait is not None)
         if not trait:
             return
@@ -393,6 +395,17 @@ class TraitValidationPanel(QWidget):
             self.refresh()
 
     def _analysis(self, kind):
+        if kind == "associations":
+            from ephemeraldaddy.gui.settings.modules.population_associations import PopulationAssociationsDialog
+            dialog = PopulationAssociationsDialog(
+                traits=[t for t in self.traits.values()
+                        if not t.get("archived") or validation.trait_uid(t) == self.current_uid()
+                        or self.archived.isChecked()],
+                focal_uid=self.current_uid(), collections_snapshot=self.collections_snapshot, parent=self,
+            )
+            dialog.exec()
+            dialog.deleteLater()
+            return
         trait = self.current_trait()
         if not trait:
             return
