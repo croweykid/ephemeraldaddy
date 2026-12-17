@@ -983,7 +983,9 @@ class RankingsPanelMixin:
                 "Top 10 <b>", f"{direction} {len(rankings)} <b>", 1
             )
         elif selected_trait_name and not cache_warmed:
-            rendered = rendered.replace("Top chart matches for <b>", f"{direction} chart matches for <b>", 1)
+            rendered = rendered.replace(
+                "Top chart matches for <b>", f"{direction} chart matches for <b>", 1
+            )
         return rendered
 
     def _on_rankings_traits_show_next_clicked(self) -> None:
@@ -1017,6 +1019,8 @@ class RankingsPanelMixin:
             if (
                 isinstance(active_thread, QThread)
                 and active_thread.isRunning()
+                and active_job[2] == token
+                and not active_thread.isInterruptionRequested()
                 and str(token[0]) == selected_trait_name
             ):
                 self._rankings_traits_last_live_progress_key = None
