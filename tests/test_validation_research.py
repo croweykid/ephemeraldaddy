@@ -16,6 +16,9 @@ def test_deciles_keep_ties_and_cumulative_curve_uses_actual_coverage():
     assert graph["expected"][3] == 1.5
     assert (25.0, 50.0) in graph["curve"]
     assert graph["curve"][-1] == (100.0, 100.0)
+    assert research.cumulative_retrieval_members(graph) == [
+        (0.0, 0.0, ()), (25.0, 50.0, ("d",)), (100.0, 100.0, ("d", "a")),
+    ]
 
 
 def test_stratified_selection_is_reproducible_and_balanced():
@@ -42,6 +45,9 @@ def test_review_results_leave_insufficient_and_blank_out_of_mean():
     assert result["insufficient"] == 1
     assert result["total"] == 3
     assert result["decile_means"][9] == 5
+    members = research.review_decile_members(entries, {"A": 95, "B": 50, "C": 5})
+    assert members[9] == ["A"]
+    assert sum(map(len, members)) == 1
 
 
 def test_matched_chance_handles_degenerate_strata_without_false_significance():
@@ -58,25 +64,34 @@ def test_matched_chance_handles_degenerate_strata_without_false_significance():
 def test_version_change_never_marks_old_validation_current():
     trait = {"uid": "one", "profile": {"signs": {"Aries": 1}}}
     report = {"trait_uid": "one", "definition_signature": trait_definition_signature(trait),
-              "scoring_context": {"lilith_mode": "legacy"}, "chart_sequence": 3}
+              "scoring_context": {"scoring_policy": 1, "zodiac": "tropical", "lilith_mode": "legacy"},
+              "chart_sequence": 3}
     assert "scoring or norms changed" in history.report_status(
-        report, [trait], {"lilith_mode": "mean"}, 3)
+        report, [trait], dict(report["scoring_context"], lilith_mode="mean"), 3)
+    assert "scoring or norms changed" in history.report_status(
+        report, [trait], dict(report["scoring_context"], scoring_policy=2), 3)
+    assert "scoring or norms changed" in history.report_status(
+        report, [trait], dict(report["scoring_context"], zodiac="sidereal", ayanamsha="lahiri"), 3)
     assert "database changed" in history.report_status(
         report, [trait], report["scoring_context"], 4)
     assert "unrecorded" in history.report_status({}, [trait], {}, 3)
+    assert "unrecorded" in history.report_status(
+        dict(report, scoring_context={"scoring_code": "old-source-hash"}), [trait], report["scoring_context"], 3)
     assert "rerun to verify" in history.report_status(report, [trait], report["scoring_context"], 3)
 
 
 def test_shareable_summary_contains_no_local_chart_identities():
     report = {"kind": "retrieval", "trait_uid": "one", "trait": "Example", "created_at": "2026-12-17",
               "definition_signature": "signature", "scoring_context": {"database": "private/path",
-                  "lilith_mode": "mean"}, "outside_samples": True, "eligible_uids": ["PRIVATE"],
+                  "lilith_mode": "mean", "scoring_policy": 2, "zodiac": "tropical"}, "outside_samples": True, "eligible_uids": ["PRIVATE"],
               "scored_uids": ["PRIVATE"], "reference_uids": ["PRIVATE"], "reference_scored": 1,
               "results": [{"threshold": 10, "times_chance": 2}]}
     result = history.export_summary(report)
     assert "PRIVATE" not in str(result)
     assert "private/path" not in str(result)
     assert result["reference_count"] == 1
+    assert result["scoring_context"]["scoring_policy"] == 2
+    assert result["scoring_context"]["zodiac"] == "tropical"
 
 
 def test_bundled_evidence_matches_definition_not_name():

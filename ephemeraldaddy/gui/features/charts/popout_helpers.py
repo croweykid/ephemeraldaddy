@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QMessageBox,
     QPlainTextEdit,
+    QTextBrowser,
     QToolButton,
     QWidget,
 )
@@ -42,6 +43,18 @@ def register_popout_close_shortcuts(dialog: QWidget) -> None:
     dialog._shortcut_close_ctrl.activated.connect(dialog.close)
     dialog._shortcut_close_cmd = QShortcut(QKeySequence("Meta+W"), dialog)
     dialog._shortcut_close_cmd.activated.connect(dialog.close)
+
+
+def create_graph_chart_info_panel(parent: QWidget | None = None) -> QTextBrowser:
+    """Standard interactive Chart Info browser below a graph popout."""
+    panel = QTextBrowser(parent)
+    panel.setReadOnly(True)
+    panel.setOpenLinks(False)
+    panel.setPlaceholderText(
+        "Click any bar, point or label to see its associated information."
+    )
+    panel.setMinimumHeight(150)
+    return panel
 
 
 def position_popout_share_button(output_widget: QPlainTextEdit, button: QToolButton) -> None:

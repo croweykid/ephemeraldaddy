@@ -1,10 +1,12 @@
 """Validation research displays; analysis and file reads run in existing workers."""
 from __future__ import annotations
 
+import html
 import json
 import random
+from dataclasses import dataclass
 
-from PySide6.QtCore import Qt, QPointF, QRectF, Slot
+from PySide6.QtCore import Qt, QPointF, QRectF, QThreadPool, QUrl, Slot
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
@@ -15,23 +17,49 @@ from PySide6.QtWidgets import (
 from ephemeraldaddy.analysis import validation_research as research
 from ephemeraldaddy.analysis import validation_history as history
 from ephemeraldaddy.analysis import trait_validation as validation
-from ephemeraldaddy.gui.settings.modules.trait_validation import _TaskDialog
+from ephemeraldaddy.gui.features.charts.popout_helpers import (
+    create_graph_chart_info_panel, register_popout_close_shortcuts,
+)
+from ephemeraldaddy.gui.features.database_view.analytics.popout_chart_info import (
+    build_database_analytics_popout_chart_info_html,
+)
+from ephemeraldaddy.gui.settings.modules.trait_validation import _TaskDialog, _Work
 
 
 def _number(value, digits=2):
     return "—" if value is None else f"{value:.{digits}f}"
 
 
+@dataclass(frozen=True)
+class PlotSelection:
+    label: str
+    detail: str
+    chart_uids: tuple[str, ...] = ()
+    color: str = "#bda0e4"
+    trait_uid: str = ""
+
+
+def _decile_label(i):
+    return f"{i*10}–{(i+1)*10}%"
+
+
 class ResearchPlot(QWidget):
     """Small palette-aware plot with data-point selection."""
     def __init__(self, *, title, x_label, y_label, x_max=100, y_max=100,
-                 series=(), bars=False, chance=False, on_select=None, parent=None):
+                 series=(), bars=False, chance=False, labels=(), chart_opener=None,
+                 trait_selector=None, on_select=None, parent=None):
         super().__init__(parent)
         self.title, self.x_label, self.y_label = title, x_label, y_label
         self.x_max, self.y_max = max(x_max, 1), max(y_max, 1)
         self.series, self.bars, self.chance = series, bars, chance
         self.on_select = on_select
+        self.labels = tuple(labels)
+        self.chart_opener, self.trait_selector = chart_opener, trait_selector
+        self.active = None
         self.hits = []
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Click to open graph and Chart Info" if on_select is None else
+                        "Click a point, bar or label to update Chart Info")
         self.setMinimumHeight(250)
 
     def paintEvent(self, event):
@@ -52,9 +80,10 @@ class ResearchPlot(QWidget):
             painter.drawLine(p, point(self.x_max, y))
             painter.setPen(foreground)
             painter.drawText(QRectF(0, p.y()-9, 49, 18), Qt.AlignRight|Qt.AlignVCenter, f"{y:g}")
-            x = i*self.x_max/5
-            p = point(x, 0)
-            painter.drawText(QRectF(p.x()-26, p.y()+3, 52, 16), Qt.AlignCenter, f"{x:g}")
+            if not self.labels:
+                x = i*self.x_max/5
+                p = point(x, 0)
+                painter.drawText(QRectF(p.x()-26, p.y()+3, 52, 16), Qt.AlignCenter, f"{x:g}")
         painter.drawText(QRectF(rect.left(), self.height()-22, rect.width(), 20),
                          Qt.AlignCenter, self.x_label)
         painter.save()
@@ -66,6 +95,19 @@ class ResearchPlot(QWidget):
             painter.setPen(QPen(palette.text().color(), 1, Qt.DashLine))
             painter.drawLine(point(0, 0), point(self.x_max, self.y_max))
         self.hits = []
+        last_label_right = -1.0
+        for x, label, payload in self.labels:
+            p = point(x, 0)
+            width = max(34, painter.fontMetrics().horizontalAdvance(label)+6)
+            label_rect = QRectF(p.x()-width/2, p.y()+3, width, 18)
+            # Dense cumulative steps can overlap; the selection list provides
+            # access to every point even when axis labels must be thinned.
+            if label_rect.left() < last_label_right:
+                continue
+            painter.setPen(QColor(payload.color) if payload == self.active else foreground)
+            painter.drawText(label_rect, Qt.AlignCenter, label)
+            self.hits.append((label_rect, payload))
+            last_label_right = label_rect.right()
         for color, points, connect in self.series:
             pen = QPen(QColor(color), 2)
             painter.setPen(pen)
@@ -76,49 +118,186 @@ class ResearchPlot(QWidget):
                     previous = None
                     continue
                 p = point(x, y)
+                painter.setPen(QPen(QColor(color), 3 if payload is not None and payload == self.active else 2))
                 if self.bars and not connect:
                     width = max(2, rect.width()/self.x_max*6)
                     bar = QRectF(p.x()-width/2, p.y(), width, max(1, rect.bottom()-p.y()))
                     painter.drawRect(bar)
-                    self.hits.append((bar, payload))
+                    self.hits.append((bar.adjusted(0, -4, 0, 4), payload))
                 else:
                     if connect and previous is not None:
                         painter.drawLine(previous, p)
-                    painter.drawEllipse(p, 4, 4)
+                    radius = 6 if payload is not None and payload == self.active else 4
+                    painter.drawEllipse(p, radius, radius)
                     self.hits.append((QRectF(p.x()-8, p.y()-8, 16, 16), payload))
                     previous = p
         painter.end()
 
+    def targets(self):
+        # Preserve order and eliminate identical chance/observed targets.
+        return tuple(dict.fromkeys(
+            [p for _, points, _ in self.series for _, _, p in points if p is not None]
+            + [p for _, _, p in self.labels if p is not None]
+        ))
+
     def mousePressEvent(self, event):
-        if self.on_select:
-            for rect, payload in reversed(self.hits):
-                if payload is not None and rect.contains(event.position()):
-                    self.on_select(payload)
-                    return
-        super().mousePressEvent(event)
+        if event.button() != Qt.LeftButton:
+            return super().mousePressEvent(event)
+        selected = next((payload for rect, payload in reversed(self.hits)
+                         if payload is not None and rect.contains(event.position())), None)
+        if self.on_select is not None:
+            if selected is not None:
+                self.on_select(selected)
+        else:
+            dialog = ResearchGraphPopout(self, selected)
+            dialog.exec()
+            dialog.deleteLater()
 
 
-def show_members(parent, uids, title="Charts"):
-    uids = tuple(uids)
-    def task(cancelled, progress):
-        from ephemeraldaddy.core import db
-        labels = []
-        for start in range(0, len(uids), 400):
-            if cancelled():
-                return None
-            chunk = uids[start:start+400]
-            rows = db.load_chart_rows_for_uids(chunk)
-            labels.extend(validation.format_chart_label(dict(rows[uid])) if uid in rows
-                          else f"Unavailable chart [{uid}]" for uid in chunk)
-        return "\n".join(sorted(labels, key=str.casefold))
-    dialog = _TaskDialog(title, task, parent)
-    dialog.exec()
-    dialog.deleteLater()
+def _load_graph_chart_labels(uids, cancelled):
+    from ephemeraldaddy.core import db
+    labels = {}
+    for start in range(0, len(uids), 400):
+        if cancelled():
+            return None
+        chunk = uids[start:start+400]
+        rows = db.load_chart_rows_for_uids(chunk)
+        labels.update({uid: validation.format_chart_label(dict(rows[uid]))
+                       for uid in chunk if uid in rows})
+    return labels
+
+
+class ResearchGraphPopout(QDialog):
+    """Graph above the standard linked Chart Info browser.
+
+    The graph data and membership remain frozen. Only current chart display
+    labels are read asynchronously, once per popout; no scoring or hydration.
+    """
+    def __init__(self, source, selected=None):
+        super().__init__(source.window())
+        self.source = source
+        self.setWindowTitle(source.title + " — Trait Validation")
+        self.resize(980, 720)
+        self.setMinimumSize(680, 500)
+        root = QVBoxLayout(self)
+        self.plot = ResearchPlot(
+            title=source.title, x_label=source.x_label, y_label=source.y_label,
+            x_max=source.x_max, y_max=source.y_max, series=source.series,
+            bars=source.bars, chance=source.chance, labels=source.labels,
+            on_select=self._select, parent=self,
+        )
+        root.addWidget(self.plot, 3)
+        self.info = create_graph_chart_info_panel(self)
+        root.addWidget(QLabel("Chart Info"))
+        self.picker = QComboBox(self)
+        self.picker.setToolTip("Select a graph point or label, including overlapping points")
+        self.selections = source.targets()
+        for target in self.selections:
+            self.picker.addItem(target.label)
+        self.picker.setEnabled(bool(self.selections))
+        root.addWidget(self.picker)
+        root.addWidget(self.info, 2)
+        self.info.anchorClicked.connect(self._open_link)
+        self.picker.currentIndexChanged.connect(self._pick_index)
+        register_popout_close_shortcuts(self)
+        self.work = None
+        uids = sorted({uid for target in self.selections for uid in target.chart_uids})
+        self.chart_labels = None if uids else {}
+        self.load_error = ""
+        self.selection = None
+        if selected is not None or self.selections:
+            self._select(selected if selected is not None else self.selections[0])
+        if uids:
+            self.work = _Work(lambda cancelled, progress: _load_graph_chart_labels(uids, cancelled))
+            self.work.signals.result.connect(self._labels_loaded, Qt.QueuedConnection)
+            self.work.signals.error.connect(self._labels_failed, Qt.QueuedConnection)
+            QThreadPool.globalInstance().start(self.work)
+
+    @Slot(int)
+    def _pick_index(self, index):
+        if 0 <= index < len(self.selections):
+            self._select(self.selections[index])
+
+    def _select(self, target):
+        self.selection = target
+        self.plot.active = target
+        self.plot.update()
+        self.picker.blockSignals(True)
+        self.picker.setCurrentIndex(self.selections.index(target))
+        self.picker.blockSignals(False)
+        self._render_info()
+
+    @Slot(object)
+    def _labels_loaded(self, labels):
+        if labels is not None:
+            self.chart_labels = labels
+            self._render_info()
+
+    @Slot(str)
+    def _labels_failed(self, message):
+        self.load_error = message
+        self._render_info()
+
+    def _render_info(self):
+        target = self.selection
+        if target is None:
+            return
+        if target.trait_uid:
+            self.info.setHtml(
+                f'<h3 style="color:{target.color}">{html.escape(target.label)}</h3>'
+                f"<p>{html.escape(target.detail)}</p>"
+                '<p><a href="trait:select">Select this Trait in Validation</a></p>'
+            )
+            return
+        if self.chart_labels is None and target.chart_uids:
+            message = self.load_error or "Loading associated chart names…"
+            self.info.setHtml(f"<h3>{html.escape(target.label)}</h3>"
+                              f"<p>{html.escape(target.detail)}</p>"
+                              f"<p>{html.escape(message)}</p>")
+            return
+        labels = self.chart_labels or {}
+        matches = sorted(((uid, labels[uid]) for uid in target.chart_uids if uid in labels),
+                         key=lambda item: (item[1].casefold(), item[0]))
+        body = build_database_analytics_popout_chart_info_html(
+            chart_title=self.source.title, label=target.label, label_color=target.color,
+            associated_charts=matches, z_score=None, trait_description=target.detail,
+            show_database_deviation=False,
+        )
+        unavailable = len(target.chart_uids)-len(matches)
+        if unavailable:
+            body += f"<p>{unavailable:,} saved chart UID(s) no longer available in this database.</p>"
+        self.info.setHtml(body)
+
+    @Slot(QUrl)
+    def _open_link(self, url):
+        target = self.selection
+        if target is None:
+            return
+        link = url.toString()
+        if link == "trait:select" and target.trait_uid and self.source.trait_selector:
+            self.accept()
+            self.source.trait_selector(target.trait_uid)
+        elif link.startswith("chart:") and self.source.chart_opener:
+            uid = link.split(":", 1)[1]
+            if uid in target.chart_uids and uid in (self.chart_labels or {}):
+                self.accept()
+                # The results dialog was opened modally from Settings. Close
+                # it only for explicit navigation so Chart View is usable.
+                result_window = self.source.window()
+                if isinstance(result_window, QDialog):
+                    result_window.accept()
+                self.source.chart_opener(uid)
+
+    def done(self, result):
+        if self.work is not None:
+            self.work.cancelled.set()
+        super().done(result)
 
 
 class ResearchDialog(_TaskDialog):
-    def __init__(self, trait, kind, outside=False, control="decade", parent=None):
+    def __init__(self, trait, kind, outside=False, control="decade", parent=None, *, chart_opener=None):
         self.kind = kind
+        self.chart_opener = chart_opener
         super().__init__({"retrieval": "Find Known Matches", "samples": "Compare Sample Groups",
                           "controls": "Compare Against Chance"}[kind] + " — " + trait["name"],
                          lambda cancelled, progress: research.run_research(
@@ -138,16 +317,26 @@ class ResearchDialog(_TaskDialog):
             graphs = report["graphs"]
             bins = graphs["bins"]
             lines.append(f"Known matches scored: {report['reference_scored']}/{len(report['reference_uids'])}")
-            points = [(i*10+5, len(group), group) for i, group in enumerate(bins)]
-            expected = [(i*10+5, value, None) for i, value in enumerate(graphs["expected"])]
+            targets = [PlotSelection(
+                _decile_label(i),
+                f"{len(group):,} known matches; chance expectation {graphs['expected'][i]:.2f}.",
+                tuple(group), "#79b9aa",
+            ) for i, group in enumerate(bins)]
+            points = [(i*10+5, len(group), targets[i]) for i, group in enumerate(bins)]
+            expected = [(i*10+5, value, targets[i]) for i, value in enumerate(graphs["expected"])]
             maximum = max([1]+[y for _,y,_ in points+expected])
             layout.insertWidget(1, ResearchPlot(title="Known matches by prediction decile (green); chance (gold)",
                 x_label="Prediction percentile", y_label="Charts", y_max=maximum*1.15,
                 series=[("#79b9aa", points, False), ("#c9aa73", expected, True)],
-                bars=True, on_select=lambda uids: show_members(self, uids, "Known matches")))
+                bars=True, labels=[(i*10+5, _decile_label(i), t) for i,t in enumerate(targets)],
+                chart_opener=self.chart_opener))
+            curve = [(x, y, PlotSelection(f"Top {x:.2f}% of scored charts",
+                      f"{len(uids):,} known matches retrieved ({y:.2f}%); chance expectation {x:.2f}%.",
+                      uids)) for x, y, uids in research.cumulative_retrieval_members(graphs)]
             layout.insertWidget(2, ResearchPlot(title="Cumulative retrieval vs random chance",
                 x_label="Top share of scored charts (%)", y_label="Known matches retrieved (%)",
-                series=[("#bda0e4", [(x,y,None) for x,y in graphs["curve"]], True)], chance=True))
+                series=[("#bda0e4", curve, True)], chance=True,
+                labels=[(x, f"{x:g}%", t) for x,_,t in curve], chart_opener=self.chart_opener))
             lines.append("Threshold | found | expected | times chance | p (unadjusted)")
             for row in report["results"]:
                 lines.append(f"Top {row['threshold']}% | {row['observed']} | {row['expected']:.2f} | "
@@ -156,13 +345,24 @@ class ResearchDialog(_TaskDialog):
             series = []
             colors = ["#bda0e4", "#ce8b87", "#79b9aa", "#c9aa73", "#87a9d7"]
             for color, group in zip(colors, report["results"]):
-                points = [(i*10+5, 100*len(uids)/group["scored"] if group["scored"] else None,
-                           uids) for i,uids in enumerate(group["bins"])]
+                points = []
+                for i, uids in enumerate(group["bins"]):
+                    share = 100*len(uids)/group["scored"] if group["scored"] else None
+                    target = PlotSelection(f"{group['name']} — {_decile_label(i)}",
+                        f"{len(uids):,}/{group['scored']:,} scored group members; share {_number(share)}%.",
+                        tuple(uids), color)
+                    points.append((i*10+5, share, target))
                 series.append((color, points, True))
                 lines.append(f"{group['name']}: {group['scored']}/{group['total']} scored; median percentile {_number(group['median'])}")
+            labels = []
+            for i in range(10):
+                uids = tuple(sorted({uid for group in report["results"] for uid in group["bins"][i]}))
+                counts = "; ".join(f"{group['name']}: {len(group['bins'][i])}" for group in report["results"])
+                labels.append((i*10+5, _decile_label(i), PlotSelection(
+                    f"{_decile_label(i)} — all displayed groups", counts, uids)))
             layout.insertWidget(1, ResearchPlot(title="Sample groups: percentile distributions",
-                x_label="Prediction percentile", y_label="Group share (%)", series=series,
-                on_select=lambda uids: show_members(self, uids)))
+                x_label="Prediction percentile", y_label="Group share (%)", series=series, labels=labels,
+                chart_opener=self.chart_opener))
             if not report["sample_membership_known"]:
                 lines.append("Outside-sample comparison unavailable: incomplete original membership.")
         else:
@@ -240,7 +440,7 @@ class HistoryDialog(_TaskDialog):
         dialog.deleteLater()
 
 
-def launch_assessment(parent, trait, legacy_callback):
+def launch_assessment(parent, trait, legacy_callback, *, chart_opener=None):
     """Preserve the legacy dialog and store new assessment runs independently."""
     config = QDialog(parent)
     config.setWindowTitle("Rate Accuracy — " + trait["name"])
@@ -310,12 +510,17 @@ def launch_assessment(parent, trait, legacy_callback):
                       results=research.review_results(saved, frozen["ranks"]))
         validation.save_run(report)
         return report
-    result = AssessmentResultsDialog("Assessment saved separately", finish, parent)
+    result = AssessmentResultsDialog("Assessment saved separately", finish, parent,
+                                     chart_opener=chart_opener)
     result.exec()
     result.deleteLater()
 
 
 class AssessmentResultsDialog(_TaskDialog):
+    def __init__(self, title, task, parent=None, *, chart_opener=None):
+        self.chart_opener = chart_opener
+        super().__init__(title, task, parent)
+
     @Slot(object)
     def _result(self, report):
         if report is None:
@@ -327,11 +532,16 @@ class AssessmentResultsDialog(_TaskDialog):
         self.output.setPlainText("Mean rating by prediction decile; blank bins had no assessable ratings.\n"
             + "\n".join(f"{i*10}–{(i+1)*10}%: {_number(value)} ({r['decile_counts'][i]} rated)"
                         for i,value in enumerate(r["decile_means"])))
+        members = research.review_decile_members(report["ratings"], report["cohort_percentiles"])
+        targets = [PlotSelection(_decile_label(i),
+                   f"Mean rating {_number(value)} / 5; {len(members[i])} rated charts.",
+                   tuple(members[i])) for i,value in enumerate(r["decile_means"])]
         self.layout().insertWidget(1, ResearchPlot(title="Accuracy across prediction deciles",
             x_label="Prediction percentile", y_label="Mean rating /5", y_max=5,
-            series=[("#bda0e4", [(i*10+5, value, None)
-                                  for i,value in enumerate(r["decile_means"])], True)]))
-
+            series=[("#bda0e4", [(i*10+5, value, targets[i])
+                                  for i,value in enumerate(r["decile_means"])], True)],
+            labels=[(i*10+5, _decile_label(i), t) for i,t in enumerate(targets)],
+            chart_opener=self.chart_opener))
 
 
 class DashboardDialog(_TaskDialog):
@@ -366,7 +576,12 @@ class DashboardDialog(_TaskDialog):
                 table.setItem(i,j,item)
             if row["accuracy"] is not None and row["lift"] is not None:
                 target = older if row["status"].startswith("Historical") else points
-                target.append((row["lift"],row["accuracy"],row["uid"]))
+                detail = (f"Accuracy {row['accuracy']:.2f}/5; top 10% lift {row['lift']:.2f}× chance; "
+                          f"{row['reference']} scored known matches; {values[4]}; coverage {row['coverage']}; "
+                          f"{row['status']}.")
+                target.append((row["lift"], row["accuracy"], PlotSelection(
+                    row["name"], detail, color="#999999" if target is older else "#bda0e4",
+                    trait_uid=row["uid"])))
         table.setSortingEnabled(True)
         table.resizeColumnsToContents()
         table.cellDoubleClicked.connect(lambda row,col: self._select(table.item(row,0).data(Qt.UserRole)))
@@ -376,7 +591,7 @@ class DashboardDialog(_TaskDialog):
                             x_label="Times chance (1 = chance)", y_label="Legacy perceived accuracy /5",
                             x_max=maximum*1.05,y_max=5,
                             series=[("#bda0e4",points,False),("#999999",older,False)],
-                            on_select=self._select)
+                            trait_selector=self._select)
         self.layout().insertWidget(2,plot)
         self.result_data = rows
 

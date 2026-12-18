@@ -208,6 +208,7 @@ def build_database_analytics_popout_chart_info_html(
     z_score: float | None,
     trait_description: str | None = None,
     enneagram_type: int | None = None,
+    show_database_deviation: bool = True,
 ) -> str:
     """Render the standardized Chart Info body for a clicked analytics bar."""
     associated_html = ", ".join(
@@ -237,6 +238,6 @@ def build_database_analytics_popout_chart_info_html(
         f"{description_html}"
         f'<p><b style="color:{CHART_DATA_HIGHLIGHT_COLOR};">Associated charts:</b> '
         f"{associated_html}</p>"
-        f"<p>{_database_deviation_html(z_score)}</p>"
-        f"{detail_html}"
+        + (f"<p>{_database_deviation_html(z_score)}</p>" if show_database_deviation else "")
+        + detail_html
     )

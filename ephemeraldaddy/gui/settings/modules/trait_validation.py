@@ -224,9 +224,10 @@ class _AnalysisDialog(_TaskDialog):
 
 
 class TraitValidationPanel(QWidget):
-    def __init__(self, *, rate_trait, collections_snapshot, parent=None):
+    def __init__(self, *, rate_trait, collections_snapshot, parent=None, open_chart=None):
         super().__init__(parent)
         self.rate_trait = rate_trait
+        self.open_chart = open_chart
         self.collections_snapshot = collections_snapshot
         self.traits = {}
         self.work = None
@@ -423,7 +424,7 @@ class TraitValidationPanel(QWidget):
         trait = self.current_trait()
         if trait:
             from ephemeraldaddy.gui.settings.modules.validation_research import launch_assessment
-            launch_assessment(self, trait, self.rate_trait)
+            launch_assessment(self, trait, self.rate_trait, chart_opener=self.open_chart)
             self.refresh()
 
     def _analysis(self, kind):
@@ -464,7 +465,7 @@ class TraitValidationPanel(QWidget):
             return
         from ephemeraldaddy.gui.settings.modules.validation_research import ResearchDialog
         dialog = ResearchDialog(trait, kind, outside.isChecked() if kind != "samples" else False,
-                                control.currentData(), self)
+                                control.currentData(), self, chart_opener=self.open_chart)
         dialog.exec()
         dialog.deleteLater()
 
@@ -508,8 +509,17 @@ def populate_traits_tabs(owner, section_layout):
             return []
         return [entry for entry in values if isinstance(entry, dict)] if isinstance(values, list) else []
 
+    def open_chart(uid):
+        # Same UID-based Chart Editor navigation used by Database Analytics.
+        route = getattr(owner, "_on_similar_chart_link_activated", None)
+        if callable(route):
+            route(uid, transition_to_chart_view=True)
+        else:
+            owner.load_chart_by_uid(uid, from_chart_link=True)
+
     panel = TraitValidationPanel(rate_trait=lambda trait: rate_trait_accuracy(owner, trait),
-                                 collections_snapshot=collections_snapshot, parent=tabs)
+                                 collections_snapshot=collections_snapshot, parent=tabs,
+                                 open_chart=open_chart)
     tabs.addTab(panel, "Validation")
     tabs.currentChanged.connect(lambda index: panel.refresh() if index == 1 else None)
     section_layout.addWidget(tabs, 1)

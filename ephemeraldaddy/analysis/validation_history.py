@@ -1,31 +1,20 @@
 """Validation evidence versioning and read-only history. No prediction generation."""
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Mapping
 
+from ephemeraldaddy.analysis import trait_signatures
 from ephemeraldaddy.analysis.trait_signatures import stable_hash, trait_definition_signature
 
-# Conservative source fingerprint: a change to scoring code invalidates historical
-# comparability even when Trait JSON has not changed. No dependency on Git metadata.
-_SCORING_FILES = (
-    "analysis/trait_signatures.py", "analysis/trait_prediction_index.py",
-    "analysis/weighted_chart_predictor.py", "analysis/prediction_context.py",
-    "analysis/traits.py", "core/chart_metrics.py", "core/lilith_mode.py",
-    "core/prediction_norms.py",
-)
+# Validation consumes the existing tropical Trait prediction index. Sidereal
+# validation must use a separate index/norm context before it can be offered.
 
 
 def scoring_context(snapshot=None):
     from ephemeraldaddy.core import db
     from ephemeraldaddy.core.prediction_norms import prediction_norms_reference
-    root = Path(__file__).resolve().parents[1]
-    sources = {}
-    for relative in _SCORING_FILES:
-        path = root / relative
-        sources[relative] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
     try:
         from ephemeraldaddy.core.lilith_mode import current_lilith_mode
     except ImportError:
@@ -33,8 +22,8 @@ def scoring_context(snapshot=None):
     else:
         lilith = str(current_lilith_mode())
     snapshot = prediction_norms_reference() if snapshot is None else snapshot
-    return {"scoring_code": stable_hash(sources), "lilith_mode": lilith,
-            "db_schema": db.SCHEMA_VERSION,
+    return {"scoring_policy": getattr(trait_signatures, "TRAIT_AGGREGATE_SCORING_VERSION", 1),
+            "zodiac": "tropical", "lilith_mode": lilith,
             "norm_snapshot": str(snapshot.get("snapshot_id") or ""),
             "norm_content": stable_hash(snapshot.get("trait_baselines", {})),
             "database": str(db.get_db_path().resolve())}
@@ -43,9 +32,16 @@ def scoring_context(snapshot=None):
 def analysis_epoch(snapshot=None):
     from ephemeraldaddy.core import db
     from ephemeraldaddy.analysis.trait_prediction_index import global_trait_prediction_index
+    try:
+        from ephemeraldaddy.core.lilith_mode import capture_lilith_selection
+    except ImportError:
+        selection = None
+    else:
+        selection = capture_lilith_selection()
     return {"context": scoring_context(snapshot),
             "chart_sequence": db.latest_chart_change_sequence(),
-            "index_revision": global_trait_prediction_index().revision}
+            "index_revision": global_trait_prediction_index().revision,
+            "lilith_selection": selection}
 
 
 def ensure_same_epoch(before):
@@ -55,7 +51,7 @@ def ensure_same_epoch(before):
 
 def report_status(report, traits, context, chart_sequence):
     """Conservative comparison, not a guarantee of unchanged scores or labels."""
-    if not report.get("scoring_context"):
+    if not (report.get("scoring_context") or {}).get("scoring_policy"):
         return "Historical — scoring version unrecorded"
     if report["scoring_context"] != context:
         return "Historical — scoring or norms changed"
@@ -111,7 +107,8 @@ def export_summary(report):
     return {"summary_version": 1, "trait_uid": report["trait_uid"], "trait": report["trait"],
             "definition_signature": report["definition_signature"],
             "created_at": report["created_at"], "scoring_context": {
-                key: context.get(key) for key in ("scoring_code", "lilith_mode", "db_schema", "norm_snapshot", "norm_content")},
+                key: context[key] for key in ("scoring_policy", "zodiac", "ayanamsha", "lilith_mode",
+                    "norm_snapshot", "norm_content", "scoring_code", "db_schema") if key in context},
             "outside_samples": report["outside_samples"],
             "eligible_count": len(report["eligible_uids"]), "scored_count": len(report["scored_uids"]),
             "reference_count": len(report["reference_uids"]), "reference_scored": report["reference_scored"],

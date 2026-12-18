@@ -86,6 +86,21 @@ def retrieval_graph_data(report):
     return {"bins": bins, "expected": [count * len(b) / n for b in all_bins], "curve": points}
 
 
+def cumulative_retrieval_members(graphs):
+    """Pair the stored curve with its exact observed UID membership at each step.
+
+    Repeated x-values from empty population deciles represent the same point.
+    Keep the first, including the origin, rather than stacking identical targets.
+    """
+    found = []
+    points = [(0.0, 0.0, ())]
+    for (x, y), members in zip(graphs["curve"][1:], reversed(graphs["bins"])):
+        found.extend(members)
+        if x != points[-1][0]:
+            points.append((x, y, tuple(found)))
+    return points
+
+
 def sample_comparison(report):
     ranks = v.percentiles(report["prediction_scores"])
     positive = set(report["sample_uids"])
@@ -135,13 +150,24 @@ def choose_review_cohort(scores, *, mode, size, seed, reference=()):
     return chosen, {uid: ranks[uid] for uid in chosen}
 
 
-def review_results(entries, percentiles):
-    from ephemeraldaddy.analysis.trait_reviews import normalize_accuracy_rankings
-    rows = normalize_accuracy_rankings(entries)
+def _rated_decile_rows(rows, percentiles):
     bins = [[] for _ in range(10)]
     for row in rows:
         if row["value"] is not None and row["chart_uid"] in percentiles:
-            bins[min(9, int(percentiles[row["chart_uid"]] // 10))].append(row["value"])
+            bins[min(9, int(percentiles[row["chart_uid"]] // 10))].append(row)
+    return bins
+
+
+def review_decile_members(entries, percentiles):
+    from ephemeraldaddy.analysis.trait_reviews import normalize_accuracy_rankings
+    return [[row["chart_uid"] for row in group]
+            for group in _rated_decile_rows(normalize_accuracy_rankings(entries), percentiles)]
+
+
+def review_results(entries, percentiles):
+    from ephemeraldaddy.analysis.trait_reviews import normalize_accuracy_rankings
+    rows = normalize_accuracy_rankings(entries)
+    bins = [[row["value"] for row in group] for group in _rated_decile_rows(rows, percentiles)]
     values = [row["value"] for row in rows if row["value"] is not None]
     return {"mean": sum(values) / len(values) if values else None,
             "rated": len(values), "insufficient": sum(row.get("insufficient_info") is True for row in rows),
