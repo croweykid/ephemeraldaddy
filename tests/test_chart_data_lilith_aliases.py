@@ -6,7 +6,9 @@ from ephemeraldaddy.gui.features.charts.text_summary import _display_body_with_g
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
-        ("Lilith", "⚸🌝 M. Lilith"),
+        ("Lilith", "⚸🌚 O. Lilith"),
+        ("Llilith", "⚸🌚 O. Lilith"),
+        ("True Lilith", "⚸🌚 O. Lilith"),
         ("Mean Lilith", "⚸🌝 M. Lilith"),
         ("Osculating Lilith", "⚸🌚 O. Lilith"),
         ("Natural Lilith", "⚸🌜 N. Lilith"),

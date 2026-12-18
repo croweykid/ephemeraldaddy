@@ -7,7 +7,9 @@ import json
 from ephemeraldaddy.core.aspect_display import iter_displayable_aspects
 from ephemeraldaddy.core.astrology import sign_for_longitude
 from ephemeraldaddy.core.chart import chart_uses_houses
+from ephemeraldaddy.core.lilith_mode import filter_lilith_aspects, lilith_is_eligible
 from ephemeraldaddy.core.interpretations import PLANET_ORDER, ZODIAC_NAMES, aspect_score
+from ephemeraldaddy.core.lilith_mode import resolve_lilith_mode
 
 
 def _format_longitude(longitude: float) -> str:
@@ -55,8 +57,9 @@ def _aspect_label(aspect_type: str) -> str:
     return aspect_type.replace("_", " ").title()
 
 
-def build_chart_export_markdown(chart: object) -> str:
-    """Return the complete Markdown export for ``chart`` without GUI state."""
+def build_chart_export_markdown(chart: object, *, lilith_mode: str | None = None) -> str:
+    """Return a mode-specific presentation plus complete raw astronomical data."""
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     dt = getattr(chart, "dt", None)
     date_label = dt.strftime("%Y-%m-%d") if dt else "Unknown"
     time_label = (
@@ -79,6 +82,7 @@ def build_chart_export_markdown(chart: object) -> str:
         "| --- | --- |",
         f"| Name | {name} |",
         f"| Alias | {alias or '—'} |",
+        f"| Aggregate Lilith mode | {lilith_mode} |",
         f"| 🐣Date | {date_label} |",
         f"| 🐣Time | {time_label} |",
         f"| 🐣Place | {birth_place} |",
@@ -94,8 +98,8 @@ def build_chart_export_markdown(chart: object) -> str:
     ]
 
     positions = getattr(chart, "positions", {}) or {}
-    ordered_bodies = [body for body in PLANET_ORDER if body in positions]
-    ordered_bodies.extend(sorted(set(positions).difference(ordered_bodies)))
+    ordered_bodies = [body for body in PLANET_ORDER if body in positions and lilith_is_eligible(body, lilith_mode)]
+    ordered_bodies.extend(body for body in sorted(set(positions).difference(ordered_bodies)) if lilith_is_eligible(body, lilith_mode))
     for body in ordered_bodies:
         longitude = positions.get(body)
         if longitude is None:
@@ -124,26 +128,19 @@ def build_chart_export_markdown(chart: object) -> str:
             "| --- | --- | --- | ---: | ---: | ---: |",
         ]
     )
-    aspects = list(
+    aspects = filter_lilith_aspects(
         iter_displayable_aspects(
             getattr(chart, "aspects", None) or [],
             use_houses=use_houses,
             known_positions=positions,
-        )
+        ),
+        lilith_mode,
     )
     if not aspects:
         lines.append("| — | — | — | — | — | — |")
     else:
-        # Transitional dependency: aspect scoring still lives in the legacy
-        # charts package. Keeping it lazy preserves this pure export module's
-        # non-Qt import path until that calculation receives its canonical home.
-        planet_weights = getattr(chart, "dominant_planet_weights", None)
-        if not planet_weights:
-            from ephemeraldaddy.gui.features.charts.metrics import (
-                calculate_dominant_planet_weights,
-            )
-
-            planet_weights = calculate_dominant_planet_weights(chart)
+        from ephemeraldaddy.core.chart_metrics import calculate_dominant_planet_weights
+        planet_weights = calculate_dominant_planet_weights(chart, lilith_mode=lilith_mode)
         aspects.sort(
             key=lambda aspect: aspect_score(aspect, planet_weights=planet_weights),
             reverse=True,

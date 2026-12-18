@@ -56,9 +56,9 @@ chart_module = ModuleType("ephemeraldaddy.core.chart")
 chart_module.Chart = object
 sys.modules["ephemeraldaddy.core.chart"] = chart_module
 
-metrics_module = ModuleType("ephemeraldaddy.gui.features.charts.metrics")
-metrics_module.calculate_planet_dynamics_scores = lambda chart: {"chart": chart}
-sys.modules["ephemeraldaddy.gui.features.charts.metrics"] = metrics_module
+metrics_module = ModuleType("ephemeraldaddy.analysis.body_dynamics_reworked")
+metrics_module.calculate_planet_dynamics_scores = lambda chart, **kwargs: {"chart": chart}
+sys.modules["ephemeraldaddy.analysis.body_dynamics_reworked"] = metrics_module
 
 from ephemeraldaddy.gui.features.chart_editor import body_dynamics_worker
 from ephemeraldaddy.gui.features.chart_editor.body_dynamics_worker import (
@@ -72,7 +72,7 @@ def test_worker_emits_calculated_scores_with_request_identity(monkeypatch):
     monkeypatch.setattr(
         body_dynamics_worker,
         "calculate_planet_dynamics_scores",
-        lambda received_chart: {"score": received_chart is chart},
+        lambda received_chart, **kwargs: {"score": received_chart is chart},
     )
     worker = PlanetDynamicsWorker("request", signature, chart)
 
@@ -89,7 +89,7 @@ def test_worker_skips_calculation_after_interruption(monkeypatch):
     monkeypatch.setattr(
         body_dynamics_worker,
         "calculate_planet_dynamics_scores",
-        lambda _chart: (_ for _ in ()).throw(AssertionError("must not calculate")),
+        lambda _chart, **kwargs: (_ for _ in ()).throw(AssertionError("must not calculate")),
     )
     worker = PlanetDynamicsWorker("request", (), object())
 
@@ -102,7 +102,7 @@ def test_worker_skips_calculation_after_interruption(monkeypatch):
 def test_worker_reports_calculation_failure(monkeypatch):
     monkeypatch.setattr(_Thread, "interrupted", False)
 
-    def fail(_chart: object) -> object:
+    def fail(_chart: object, **kwargs) -> object:
         raise ValueError("invalid dynamics")
 
     monkeypatch.setattr(body_dynamics_worker, "calculate_planet_dynamics_scores", fail)
@@ -114,3 +114,18 @@ def test_worker_reports_calculation_failure(monkeypatch):
     assert worker.failed.emissions == [
         ("request", (1, 2), "invalid dynamics")
     ]
+
+
+def test_worker_captures_mode_before_running(monkeypatch):
+    from ephemeraldaddy.core.lilith_mode import configure_lilith_mode
+    received = []
+    monkeypatch.setattr(body_dynamics_worker, "calculate_planet_dynamics_scores",
+                        lambda chart, *, lilith_mode: received.append(lilith_mode) or {})
+    configure_lilith_mode("Mean Lilith")
+    try:
+        worker = PlanetDynamicsWorker("request", ("mean",), object())
+        configure_lilith_mode("Natural Lilith")
+        worker.run()
+        assert received == ["Mean Lilith"]
+    finally:
+        configure_lilith_mode("Osculating Lilith")

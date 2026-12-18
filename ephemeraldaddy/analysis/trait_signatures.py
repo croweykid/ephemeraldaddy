@@ -34,8 +34,33 @@ def trait_definition_signature(trait: Mapping[str, Any]) -> str:
     return stable_hash(analytical_mapping_signature(trait.get("profile", {}), strip_uids=True))
 
 
-def chart_prediction_signature(chart: Any) -> str:
+# Mathematical compatibility revision, not the SQLite schema version.
+# Bump whenever a calculation change can alter a Trait likelihood: body,
+# house, sign or nakshatra dominance, prevalence, Body Dynamics, weighting,
+# etc. Do not bump for renames, formatting or equivalent refactors. The
+# prefix invalidates persisted predictions and dependent validation reports.
+TRAIT_AGGREGATE_SCORING_VERSION = 2
+
+
+def trait_scoring_policy_prefix(lilith_mode: str | None = None) -> str:
+    """Readable provenance prefix; no chart hydration needed to validate it."""
+    from ephemeraldaddy.core.lilith_mode import resolve_lilith_mode
+
+    return f"trait-v{TRAIT_AGGREGATE_SCORING_VERSION}:{resolve_lilith_mode(lilith_mode)}:"
+
+
+def signature_matches_scoring_policy(signature: object, lilith_mode: str | None = None) -> bool:
+    prefix = trait_scoring_policy_prefix(lilith_mode)
+    value = str(signature or "")
+    digest = value[len(prefix):]
+    return value.startswith(prefix) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
+
+
+def chart_prediction_signature(chart: Any, *, lilith_mode: str | None = None) -> str:
     from ephemeraldaddy.core.chart_data_fields import astro_data_recalculation_token
     from ephemeraldaddy.core.chart import chart_uses_houses
 
-    return stable_hash(astro_data_recalculation_token(chart, chart_uses_houses_value=bool(chart_uses_houses(chart))))
+    prefix = trait_scoring_policy_prefix(lilith_mode)
+    return prefix + stable_hash(
+        astro_data_recalculation_token(chart, chart_uses_houses_value=bool(chart_uses_houses(chart)))
+    )

@@ -30,7 +30,7 @@ def ranked_trait_rows(
         if needed:
             index.request_missing(needed, [trait])
     rows = [{"chart_uid": uid, "name": labels[uid], "likelihood": result.likelihoods[name], "deviation": result.deviations[name]}
-            for uid, result in results.items() if uid in labels and uid not in hidden and name in result.deviations]
+            for uid, result in results.items() if uid in labels and uid not in hidden and name in result.deviations and name not in result.stale_policy_trait_names]
     direction = 1 if least else -1
     rows.sort(key=lambda row: (direction * row["deviation"], direction * row["likelihood"], row["name"].casefold()))
     return rows if limit is None else rows[:max(0, limit)]

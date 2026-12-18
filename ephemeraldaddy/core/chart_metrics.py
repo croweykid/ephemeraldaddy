@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from ephemeraldaddy.core.chart import Chart
 from ephemeraldaddy.core.chart import chart_uses_houses
+from ephemeraldaddy.core.lilith_mode import lilith_is_eligible, resolve_lilith_mode
 from ephemeraldaddy.core.dominance import (
     dominant_element_labels_from_weights,
     dominant_mode_labels_from_weights,
@@ -343,13 +344,15 @@ def _aspect_strength(aspect: dict) -> float:
     intensity_bonus = _tight_aspect_intensity_bonus(aspect)
     return aspect_weight * orb_factor * intensity_bonus
 
-def dominant_planet_keys(chart: Chart) -> list[str]:
-    planets = [body for body in PLANET_ORDER if normalize_body_name(body) in NATAL_WEIGHT]
+def dominant_planet_keys(chart: Chart, *, lilith_mode: str | None = None) -> list[str]:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
+    planets = [body for body in PLANET_ORDER if normalize_body_name(body) in NATAL_WEIGHT and lilith_is_eligible(body, lilith_mode)]
     return [body for body in planets if body not in {"AS", "MC", "DS", "IC"}]
 
 
-def _house_dominance_keys(chart: Chart) -> list[str]:
-    keys = dominant_planet_keys(chart)
+def _house_dominance_keys(chart: Chart, *, lilith_mode: str | None = None) -> list[str]:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
+    keys = dominant_planet_keys(chart, lilith_mode=lilith_mode)
     if chart_uses_houses(chart):
         keys.extend(["AS", "IC", "DS", "MC"])
     return keys
@@ -368,8 +371,9 @@ def _chart_ruler_planets(chart: Chart) -> set[str]:
     }
 
 
-def calculate_dominant_planet_weights(chart: Chart) -> dict[str, float]:
-    subtotal_weights = calculate_planet_condition_weights(chart)
+def calculate_dominant_planet_weights(chart: Chart, *, lilith_mode: str | None = None) -> dict[str, float]:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
+    subtotal_weights = calculate_planet_condition_weights(chart, lilith_mode=lilith_mode)
 
     # Aspect interactions increase per-chart dominant planet weights here.
     final_weights = dict(subtotal_weights)
@@ -391,12 +395,15 @@ def calculate_dominant_planet_weights(chart: Chart) -> dict[str, float]:
 
     return final_weights
 
-def calculate_dominant_sign_weights(chart: Chart) -> dict[str, float]:
+def calculate_dominant_sign_weights(chart: Chart, *, lilith_mode: str | None = None) -> dict[str, float]:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     weighted_counts = {sign: 0.0 for sign in ZODIAC_NAMES}
     use_houses = chart_uses_houses(chart)
     houses = getattr(chart, "houses", None) if use_houses else None
     deferred_rulership_sign_bonuses = {sign: 0.0 for sign in ZODIAC_NAMES}
     for body in PLANET_ORDER:
+        if not lilith_is_eligible(body, lilith_mode):
+            continue
         if not use_houses and body in {"AS", "MC", "DS", "IC"}:
             continue
         if body not in chart.positions:
@@ -426,6 +433,8 @@ def calculate_dominant_sign_weights(chart: Chart) -> dict[str, float]:
     for aspect in getattr(chart, "aspects", []) or []:
         p1 = normalize_body_name(str(aspect.get("p1", "")))
         p2 = normalize_body_name(str(aspect.get("p2", "")))
+        if not lilith_is_eligible(p1, lilith_mode) or not lilith_is_eligible(p2, lilith_mode):
+            continue
         if p1 not in chart.positions or p2 not in chart.positions:
             continue
         aspect_strength = _aspect_strength(aspect)
@@ -439,7 +448,7 @@ def calculate_dominant_sign_weights(chart: Chart) -> dict[str, float]:
             weighted_counts[sign_1] += aspect_strength
             weighted_counts[sign_2] += aspect_strength
 
-    sign_prevalence_counts = calculate_sign_prevalence_counts(chart)
+    sign_prevalence_counts = calculate_sign_prevalence_counts(chart, lilith_mode=lilith_mode)
     for sign, count in sign_prevalence_counts.items():
         if count >= 3:
             weighted_counts[sign] += 1.0 #float(count) #used to double stellium score, now just give a lil bonus
@@ -449,7 +458,7 @@ def calculate_dominant_sign_weights(chart: Chart) -> dict[str, float]:
     # weight from house weight alone. An H7 emphasis can reinforce Libra if Libra
     # already has nonzero sign weight; it must not make an absent Libra present.
     if use_houses and houses:
-        dominant_house_weights = calculate_dominant_house_weights(chart)
+        dominant_house_weights = calculate_dominant_house_weights(chart, lilith_mode=lilith_mode)
         for house_num, house_weight in dominant_house_weights.items():
             natural_sign = NATURAL_HOUSE_SIGNS.get(house_num)
             if natural_sign and weighted_counts.get(natural_sign, 0.0) > 0.0:
@@ -457,10 +466,13 @@ def calculate_dominant_sign_weights(chart: Chart) -> dict[str, float]:
 
     return weighted_counts
 
-def calculate_sign_prevalence_counts(chart: Chart) -> dict[str, int]:
+def calculate_sign_prevalence_counts(chart: Chart, *, lilith_mode: str | None = None) -> dict[str, int]:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     counts = {sign: 0 for sign in ZODIAC_NAMES}
     use_houses = chart_uses_houses(chart)
     for body in PLANET_ORDER:
+        if not lilith_is_eligible(body, lilith_mode):
+            continue
         if not use_houses and body in {"AS", "MC", "DS", "IC"}:
             continue
         lon = chart.positions.get(body)
@@ -470,13 +482,16 @@ def calculate_sign_prevalence_counts(chart: Chart) -> dict[str, int]:
         counts[sign] += 1
     return counts
 
-def calculate_house_prevalence_counts(chart: Chart) -> dict[int, int]:
+def calculate_house_prevalence_counts(chart: Chart, *, lilith_mode: str | None = None) -> dict[int, int]:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     house_counts = {house_num: 0 for house_num in range(1, 13)}
     use_houses = chart_uses_houses(chart)
     houses = getattr(chart, "houses", None) if use_houses else None
     if not use_houses or not houses:
         return house_counts
     for position_name in PLANET_ORDER:
+        if not lilith_is_eligible(position_name, lilith_mode):
+            continue
         if position_name in HOUSE_PREVALENCE_EXCLUDED_POSITIONS:
             continue
         if position_name not in chart.positions:
@@ -488,14 +503,15 @@ def calculate_house_prevalence_counts(chart: Chart) -> dict[int, int]:
     return house_counts
 
 
-def calculate_dominant_house_weights(chart: Chart) -> dict[int, float]:
+def calculate_dominant_house_weights(chart: Chart, *, lilith_mode: str | None = None) -> dict[int, float]:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     house_counts = {house_num: 0.0 for house_num in range(1, 13)}
     use_houses = chart_uses_houses(chart)
     houses = getattr(chart, "houses", None) if use_houses else None
     if not use_houses or not houses:
         return house_counts
 
-    for body in _house_dominance_keys(chart):
+    for body in _house_dominance_keys(chart, lilith_mode=lilith_mode):
         lon = chart.positions.get(body)
         if lon is None:
             continue
@@ -511,9 +527,10 @@ def calculate_dominant_house_weights(chart: Chart) -> dict[int, float]:
 
     return house_counts
 
-def calculate_mode_weights(chart: Chart) -> dict[str, float]:
+def calculate_mode_weights(chart: Chart, *, lilith_mode: str | None = None) -> dict[str, float]:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     mode_counts = {"cardinal": 0.0, "mutable": 0.0, "fixed": 0.0}
-    dominant_sign_weights = calculate_dominant_sign_weights(chart)
+    dominant_sign_weights = calculate_dominant_sign_weights(chart, lilith_mode=lilith_mode)
     for mode, signs in MODES.items():
         mode_counts[mode] = float(
             sum(float(dominant_sign_weights.get(sign, 0.0)) for sign in signs)
@@ -521,10 +538,13 @@ def calculate_mode_weights(chart: Chart) -> dict[str, float]:
     return mode_counts
 
 
-def calculate_modal_prevalence_counts(chart: Chart) -> dict[str, int]:
+def calculate_modal_prevalence_counts(chart: Chart, *, lilith_mode: str | None = None) -> dict[str, int]:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     mode_counts = {"cardinal": 0, "mutable": 0, "fixed": 0}
     use_houses = chart_uses_houses(chart)
     for body in PLANET_ORDER:
+        if not lilith_is_eligible(body, lilith_mode):
+            continue
         if not use_houses and body in {"AS", "MC", "DS", "IC"}:
             continue
         lon = chart.positions.get(body)
@@ -554,26 +574,31 @@ def element_prevalence_counts_from_sign_counts(sign_counts: dict[str, int | floa
     return element_counts
 
 
-def calculate_element_prevalence_counts(chart: Chart) -> dict[str, int]:
+def calculate_element_prevalence_counts(chart: Chart, *, lilith_mode: str | None = None) -> dict[str, int]:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     element_counts = element_prevalence_counts_from_sign_counts(
-        calculate_sign_prevalence_counts(chart)
+        calculate_sign_prevalence_counts(chart, lilith_mode=lilith_mode)
     )
     return {element: int(count) for element, count in element_counts.items()}
 
-def calculate_dominant_element_weights(chart: Chart) -> dict[str, float]:
+def calculate_dominant_element_weights(chart: Chart, *, lilith_mode: str | None = None) -> dict[str, float]:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     element_counts = {element: 0.0 for element in ("Fire", "Earth", "Air", "Water")}
-    weighted_sign_counts = calculate_dominant_sign_weights(chart)
+    weighted_sign_counts = calculate_dominant_sign_weights(chart, lilith_mode=lilith_mode)
     for sign, weight in weighted_sign_counts.items():
         element = SIGN_ELEMENTS.get(sign)
         if element in element_counts:
             element_counts[element] += weight
     return element_counts
 
-def calculate_nakshatra_prevalence_counts(chart: Chart) -> dict[str, int]:
+def calculate_nakshatra_prevalence_counts(chart: Chart, *, lilith_mode: str | None = None) -> dict[str, int]:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     nakshatras = list(NAKSHATRA_NAMES)
     counts = {name: 0 for name in nakshatras}
     use_houses = chart_uses_houses(chart)
     for body in PLANET_ORDER:
+        if not lilith_is_eligible(body, lilith_mode):
+            continue
         if not use_houses and body in {"AS", "MC", "DS", "IC"}:
             continue
         lon = chart.positions.get(body)
@@ -585,7 +610,8 @@ def calculate_nakshatra_prevalence_counts(chart: Chart) -> dict[str, int]:
     return counts
 
 
-def calculate_dominant_nakshatra_weights(chart: Chart) -> dict[str, float]:
+def calculate_dominant_nakshatra_weights(chart: Chart, *, lilith_mode: str | None = None) -> dict[str, float]:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     nakshatras = list(NAKSHATRA_NAMES)
     weighted_counts = {name: 0.0 for name in nakshatras}
     use_houses = chart_uses_houses(chart)
@@ -628,7 +654,7 @@ def calculate_dominant_nakshatra_weights(chart: Chart) -> dict[str, float]:
             if nakshatra_2 in weighted_counts:
                 weighted_counts[nakshatra_2] += aspect_strength
 
-    prevalence_counts = calculate_nakshatra_prevalence_counts(chart)
+    prevalence_counts = calculate_nakshatra_prevalence_counts(chart, lilith_mode=lilith_mode)
     for nakshatra, count in prevalence_counts.items():
         if count >= 3:
             weighted_counts[nakshatra] += float(count)
@@ -636,13 +662,16 @@ def calculate_dominant_nakshatra_weights(chart: Chart) -> dict[str, float]:
     return weighted_counts
 
 
-def calculate_sidereal_planet_prevalence_counts(chart: Chart) -> dict[str, float]:
+def calculate_sidereal_planet_prevalence_counts(chart: Chart, *, lilith_mode: str | None = None) -> dict[str, float]:
     """Return weighted body dominance grouped by each body's nakshatra ruler."""
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     sidereal_planets = ["Sun", "Moon", "Mars", "Mercury", "Jupiter", "Venus", "Saturn", "Rahu", "Ketu"]
     counts = {planet: 0.0 for planet in sidereal_planets}
     use_houses = chart_uses_houses(chart)
     houses = chart.houses if use_houses else []
     for body in PLANET_ORDER:
+        if not lilith_is_eligible(body, lilith_mode):
+            continue
         if not use_houses and body in {"AS", "MC", "DS", "IC"}:
             continue
         lon = chart.positions.get(body)
@@ -656,13 +685,15 @@ def calculate_sidereal_planet_prevalence_counts(chart: Chart) -> dict[str, float
             counts[planet_name] += float(weight)
     return counts
 
-def calculate_modal_distribution_counts(chart: Chart) -> dict[str, int]:
-    return calculate_modal_prevalence_counts(chart)
+def calculate_modal_distribution_counts(chart: Chart, *, lilith_mode: str | None = None) -> dict[str, int]:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
+    return calculate_modal_prevalence_counts(chart, lilith_mode=lilith_mode)
 
 
-def calculate_gender_prevalence_score(chart: Chart) -> float:
+def calculate_gender_prevalence_score(chart: Chart, *, lilith_mode: str | None = None) -> float:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     sign_gender_scores = dict(SIGN_GENDERS)
-    sign_counts = calculate_sign_prevalence_counts(chart)
+    sign_counts = calculate_sign_prevalence_counts(chart, lilith_mode=lilith_mode)
     total_count = float(sum(sign_counts.values()))
     if total_count <= 0:
         return 5.0
@@ -673,9 +704,10 @@ def calculate_gender_prevalence_score(chart: Chart) -> float:
     return weighted_total / total_count
 
 
-def calculate_gender_weight_score(chart: Chart) -> float:
+def calculate_gender_weight_score(chart: Chart, *, lilith_mode: str | None = None) -> float:
+    lilith_mode = resolve_lilith_mode(lilith_mode)
     sign_gender_scores = dict(SIGN_GENDERS)
-    weighted_sign_counts = calculate_dominant_sign_weights(chart)
+    weighted_sign_counts = calculate_dominant_sign_weights(chart, lilith_mode=lilith_mode)
     total_weight = float(sum(weighted_sign_counts.values()))
     if total_weight <= 0:
         return 5.0

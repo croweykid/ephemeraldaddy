@@ -407,3 +407,23 @@ def test_schedule_render_for_active_tab_predictions_rerenders_when_chart_token_c
         ("enneagram", "second"),
         ("dnd", "second"),
     ]
+
+
+def test_predictions_rerender_after_lilith_mode_switch_and_switch_back():
+    from ephemeraldaddy.core.lilith_mode import configure_lilith_mode, current_lilith_mode
+    owner = _owner()
+    owner._latest_chart = SimpleNamespace(name="same", chart_uid="UID1", dt=datetime(2000, 1, 1))
+    calls = []
+    owner._render_enneagram_predictions = lambda _chart: calls.append("enneagram")
+    owner._render_dndification_predictions = lambda _chart: calls.append("dnd")
+    owner._chart_right_panel_state.active_tab = "predictions"
+    previous = current_lilith_mode()
+    try:
+        configure_lilith_mode("Osculating Lilith")
+        schedule_chart_render_for_active_right_panel(owner)
+        configure_lilith_mode("Mean Lilith")
+        configure_lilith_mode("Osculating Lilith")
+        schedule_chart_render_for_active_right_panel(owner)
+        assert calls == ["enneagram", "dnd", "enneagram", "dnd"]
+    finally:
+        configure_lilith_mode(previous)

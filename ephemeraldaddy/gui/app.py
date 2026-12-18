@@ -136,9 +136,7 @@ def _normalize_lilith_calculation_method(value: object) -> str:
 
 
 def _display_body_label(body: str) -> str:
-    if body in {"Lilith", "Lilith (mean)"}:
-        return get_lilith_display_name()
-    return body
+    return canonicalize_semantic_body_name(body)
 
 
 def _resolve_supported_lilith_calculation_method(value: object) -> str:
@@ -588,6 +586,8 @@ from ephemeraldaddy.gui.features.similarities.settings import (
     save_similarity_calculator_settings as _save_similarity_calculator_settings,
     similarity_calculator_settings_defaults as _similarity_calculator_settings_defaults,
 )
+from ephemeraldaddy.core.body_identity import canonicalize_semantic_body_name
+from ephemeraldaddy.core.lilith_mode import configure_lilith_mode, current_lilith_mode, lilith_is_eligible
 from ephemeraldaddy.core.ephemeris import (
     LILITH_CALCULATION_MEAN,
     LILITH_CALCULATION_TRUE,
@@ -1419,10 +1419,13 @@ from ephemeraldaddy.gui.settings.modules.display_preferences import (
 )
 from ephemeraldaddy.gui.settings.modules.astrology import (
     load_astrology_context,
+    load_lilith_mode,
+    save_lilith_mode,
     save_astrology_context,
 )
 from ephemeraldaddy.gui.settings.modules.astrology_widgets import (
     add_astrology_mode_controls,
+    add_lilith_mode_controls,
 )
 
 from ephemeraldaddy.gui.style import (
@@ -2124,16 +2127,7 @@ class ManageChartsDialog(
         self._applying_window_placement = False
         self._session_window_layout_adjusted = False
         self._visibility = VisibilityStore(self._settings)
-        self._lilith_calculation_method = _resolve_supported_lilith_calculation_method(
-            self._settings.value(
-                SETTINGS_KEY_LILITH_CALCULATION_METHOD,
-                LILITH_CALCULATION_MEAN,
-            )
-        )
-        self._settings.setValue(
-            SETTINGS_KEY_LILITH_CALCULATION_METHOD,
-            self._lilith_calculation_method,
-        )
+        configure_lilith_mode(load_lilith_mode(self._settings))
         self._similar_charts_algorithm_mode = _normalize_similar_charts_algorithm_mode(
             self._settings.value(
                 SETTINGS_KEY_SIMILAR_CHARTS_ALGORITHM_MODE,
@@ -2277,7 +2271,6 @@ class ManageChartsDialog(
         )
         _set_enneagram_scoring_options(self._enneagram_scoring_options)
         _set_prediction_scoring_options(self._enneagram_scoring_options)
-        set_lilith_calculation_mode(self._lilith_calculation_method)
         self._feature_hub = FeatureEventHub()
         _apply_minimum_screen_height(self)
 
@@ -3475,6 +3468,7 @@ class ManageChartsDialog(
         return json.dumps(
             {
                 "cache_version": DATABASE_METRICS_PERSISTENT_CACHE_VERSION,
+                "lilith_mode": current_lilith_mode(),
                 "enneagram_scoring_options": _enneagram_scoring_options_to_payload(
                     getattr(
                         self,
@@ -6952,18 +6946,10 @@ class ManageChartsDialog(
 
         nakshatra_counts: dict[str, int] = {}
         for chart in charts:
-            weighted_counts: dict[str, int] = {}
-            use_houses = _chart_uses_houses(chart)
-            for body in PLANET_ORDER:
-                if not use_houses and body in {"AS", "MC", "DS", "IC"}:
-                    continue
-                lon = chart.positions.get(body)
-                if lon is None:
-                    continue
-                nakshatra = _get_chart_nakshatra(chart, body, lon)
-                weighted_counts[nakshatra] = weighted_counts.get(nakshatra, 0) + (
-                    NATAL_WEIGHT.get(body, 1)
-                )
+            weighted_counts = {
+                name: count for name, count in _calculate_nakshatra_prevalence_counts(chart).items()
+                if count > 0
+            }
 
             if not weighted_counts:
                 continue
@@ -7164,15 +7150,10 @@ class ManageChartsDialog(
                 weights = _calculate_mode_weights(chart)
                 include = label.lower() in set(_dominant_mode_labels_from_weights(weights))
             elif section_title == "Dominant nakshatras in common":
-                weighted_counts: dict[str, int] = {}
-                for body in PLANET_ORDER:
-                    if not use_houses and body in {"AS", "MC", "DS", "IC"}:
-                        continue
-                    lon = chart.positions.get(body)
-                    if lon is None:
-                        continue
-                    nak = _get_chart_nakshatra(chart, body, lon)
-                    weighted_counts[nak] = weighted_counts.get(nak, 0) + NATAL_WEIGHT.get(body, 1)
+                weighted_counts = {
+                    name: count for name, count in _calculate_nakshatra_prevalence_counts(chart).items()
+                    if count > 0
+                }
                 top_three = {
                     name
                     for name, _weight in sorted(weighted_counts.items(), key=lambda item: item[1], reverse=True)[:3]
@@ -8123,16 +8104,10 @@ class ManageChartsDialog(
             chart = self._get_chart_for_filter(chart_id)
             if chart is None:
                 continue
-            use_houses = _chart_uses_houses(chart)
-            for body in PLANET_ORDER:
-                if not use_houses and body in {"AS", "MC", "DS", "IC"}:
-                    continue
-                if body not in chart.positions:
-                    continue
-                lon = chart.positions[body]
-                sign = _sign_for_longitude(lon)
-                totals[sign] += 1
-                total_count += 1
+            counts = _calculate_sign_prevalence_counts(chart)
+            for sign, count in counts.items():
+                totals[sign] += count
+                total_count += count
 
         if total_count:
             return {sign: totals[sign] / total_count for sign in ZODIAC_NAMES}
@@ -8543,14 +8518,9 @@ class ManageChartsDialog(
 
         if compute_sign_metrics:
             use_houses = _chart_uses_houses(chart)
-            for body in PLANET_ORDER:
-                if not use_houses and body in {"AS", "MC", "DS", "IC"}:
-                    continue
-                if body not in chart.positions:
-                    continue
-                sign = _sign_for_longitude(chart.positions[body])
-                snapshot["sign_totals"][sign] += 1
-                snapshot["sign_total_count"] += 1
+            for sign, count in _calculate_sign_prevalence_counts(chart).items():
+                snapshot["sign_totals"][sign] += count
+                snapshot["sign_total_count"] += count
 
             house_prevalence_counts = _calculate_house_prevalence_counts(chart)
             for house_num in range(1, 13):
@@ -21077,32 +21047,11 @@ class ManageChartsDialog(
         gendered_results_row.addStretch(1)
         chart_calculation_section.addLayout(gendered_results_row)
 
-        chart_calculation_section.addWidget(
-            self._build_settings_help_label("Select which Lilith ephemeris model to display.")
+        add_lilith_mode_controls(
+            chart_calculation_section, dialog=dialog,
+            selected=current_lilith_mode(),
+            on_changed=self._on_selected_lilith_mode_changed,
         )
-
-        lilith_mean_radio = QRadioButton("Black Moon Lilith (mean apogee)")
-        lilith_true_radio = QRadioButton("True Lilith (oscillating/osculating apogee)")
-        true_lilith_supported = lilith_mode_available(LILITH_CALCULATION_TRUE)
-        if not true_lilith_supported:
-            lilith_true_radio.setEnabled(False)
-            lilith_true_radio.setToolTip(
-                "True Lilith aliases are unavailable in this Swiss Ephemeris build."
-            )
-        lilith_button_group = QButtonGroup(dialog)
-        lilith_button_group.setExclusive(True)
-        lilith_button_group.addButton(lilith_mean_radio)
-        lilith_button_group.addButton(lilith_true_radio)
-        lilith_mean_radio.setChecked(self._lilith_calculation_method == LILITH_CALCULATION_MEAN)
-        lilith_true_radio.setChecked(self._lilith_calculation_method == LILITH_CALCULATION_TRUE)
-        lilith_mean_radio.toggled.connect(
-            lambda checked: checked and self._set_lilith_calculation_method(LILITH_CALCULATION_MEAN)
-        )
-        lilith_true_radio.toggled.connect(
-            lambda checked: checked and self._set_lilith_calculation_method(LILITH_CALCULATION_TRUE)
-        )
-        chart_calculation_section.addWidget(lilith_mean_radio)
-        chart_calculation_section.addWidget(lilith_true_radio)
 
         chart_calculation_section.addSpacing(8)
         chart_calculation_section.addWidget(
@@ -21572,33 +21521,49 @@ class ManageChartsDialog(
         if owner is not None:
             owner._astrology_context = context
 
-    def _set_lilith_calculation_method(self, method: str) -> None:
-        normalized = _normalize_lilith_calculation_method(method)
-        if normalized == LILITH_CALCULATION_TRUE and not lilith_mode_available(LILITH_CALCULATION_TRUE):
-            QMessageBox.warning(
-                self,
-                "True Lilith unavailable",
-                (
-                    "This Swiss Ephemeris build does not expose the true/osculating "
-                    "Lilith aliases. Reverting to Black Moon Lilith (mean apogee)."
-                ),
-            )
-            normalized = LILITH_CALCULATION_MEAN
-        if normalized == self._lilith_calculation_method:
+    def _on_selected_lilith_mode_changed(self, mode: str) -> None:
+        """Update mode-dependent analysis without changing zodiac or astronomy."""
+        if mode == current_lilith_mode():
             return
-        self._lilith_calculation_method = normalized
-        self._settings.setValue(SETTINGS_KEY_LILITH_CALCULATION_METHOD, normalized)
-        set_lilith_calculation_mode(normalized)
+        save_lilith_mode(self._settings, mode)
+        invalidate_all_dominant_weight_caches()
         self._chart_cache.clear()
         self._invalidate_database_metrics_cache()
-        invalidate_all_dominant_weight_caches()
-        self._refresh_lilith_body_labels_in_filters()
-        self._refresh_todays_transits_panel()
-        parent = self._owner_window()
-        if isinstance(parent, MainWindow):
-            parent._handle_lilith_calculation_method_changed(
-                normalized,
-                invalidate_db_cache=False,
+        self._database_metrics_preloaded_sections.clear()
+        self._database_metrics_background_preload_sections.clear()
+        self._clear_similar_charts_popout_cache()
+
+        # Rankings are derived from mode-dependent dominance scores, even when
+        # the Rankings panel is currently hidden or collapsed.
+        self._rankings_data_dirty = True
+        # Search results are separate from left-panel analytics. Reapply active
+        # astrological filters through the existing debounced roster refresh,
+        # including when the left panel is hidden. This also reconciles the
+        # selection to the newly matching chart set.
+        if self._has_active_astrological_filters():
+            self._on_filter_changed()
+
+        owner = self._owner_window()
+        if isinstance(owner, MainWindow):
+            owner._handle_selected_lilith_mode_changed(mode)
+
+        if not self._left_panel_visible or self._is_left_panel_collapsed():
+            return
+        if self._active_left_panel in {"database_metrics", "gen_pop_norms"}:
+            self._show_database_analytics_pending_indicator(True)
+            self._schedule_deferred_database_metrics_refresh(
+                force_full_refresh=True,
+                update_similarities=False,
+            )
+        elif self._active_left_panel == "rankings":
+            self._refresh_visible_rankings_sections()
+        elif self._active_left_panel == "todays_transits":
+            # The Transit text uses the selected Lilith for positions/aspects.
+            self._refresh_todays_transits_panel()
+        elif self._active_left_panel == "similarities":
+            self._update_sentiment_tally(
+                update_database_metrics=False,
+                update_similarities=True,
             )
 
     def _refresh_lilith_body_labels_in_filters(self) -> None:
@@ -23791,16 +23756,7 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
         self._astrology_context = load_astrology_context(self._settings)
         configure_ocean_predictor_from_settings(self._settings)
         self._visibility = VisibilityStore(self._settings)
-        self._lilith_calculation_method = _resolve_supported_lilith_calculation_method(
-            self._settings.value(
-                SETTINGS_KEY_LILITH_CALCULATION_METHOD,
-                LILITH_CALCULATION_MEAN,
-            )
-        )
-        self._settings.setValue(
-            SETTINGS_KEY_LILITH_CALCULATION_METHOD,
-            self._lilith_calculation_method,
-        )
+        configure_lilith_mode(load_lilith_mode(self._settings))
         self._similar_charts_algorithm_mode = _normalize_similar_charts_algorithm_mode(
             self._settings.value(
                 SETTINGS_KEY_SIMILAR_CHARTS_ALGORITHM_MODE,
@@ -23923,7 +23879,6 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
         )
         _set_enneagram_scoring_options(self._enneagram_scoring_options)
         _set_prediction_scoring_options(self._enneagram_scoring_options)
-        set_lilith_calculation_mode(self._lilith_calculation_method)
         configure_main_window_chrome(self, self._window_chrome_commands())
         self._feature_hub = FeatureEventHub()
         self._allow_app_exit_close = False
@@ -34861,23 +34816,43 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
             refresh_time_sensitivity=False,
         )
 
-    def _handle_lilith_calculation_method_changed(
-        self,
-        method: str,
-        *,
-        invalidate_db_cache: bool = True,
-    ) -> None:
-        normalized = _resolve_supported_lilith_calculation_method(method)
-        self._lilith_calculation_method = normalized
-        self._settings.setValue(SETTINGS_KEY_LILITH_CALCULATION_METHOD, normalized)
-        set_lilith_calculation_mode(normalized)
-        if invalidate_db_cache:
-            invalidate_all_dominant_weight_caches()
-        current_chart_uid = self._current_chart_uid_for_navigation()
-        if current_chart_uid is not None:
-            self.load_chart_by_uid(current_chart_uid)
+    def _handle_selected_lilith_mode_changed(self, mode: str) -> None:
+        """Rerender the current chart without discarding unsaved field edits."""
+        self._invalidate_chart_view_navigation_cache()
+        self._mark_chart_analytics_sections_lucy_goosey(
+            {"signs", "planets", "houses", "quadrants", "elements", "nakshatra",
+             "modal", "gender", "planet_dynamics", "chart_type", "similar_charts"}
+        )
+        chart = getattr(self, "_latest_chart", None)
+        if chart is None:
+            self._refresh_chart_preview()
             return
-        self._refresh_chart_preview()
+        # The current Chart object may carry old persisted scores. Coordinates
+        # and user-authored data are left untouched.
+        for field in (
+            "dominant_sign_weights", "dominant_planet_weights",
+            "dominant_nakshatra_weights", "dominant_element_weights",
+            "modal_distribution", "planet_dynamics_scores",
+            "body_dynamics_roles",
+        ):
+            if hasattr(chart, field):
+                setattr(chart, field, {})
+        # Recompute both scores and their derived role classifications under
+        # the new mode. Older in-flight workers are rejected by signature.
+        chart._planet_dynamics_scores_signature = None
+        chart._planet_dynamics_lilith_mode = None
+        chart._body_dynamics_roles_lilith_mode = None
+        if hasattr(chart, "dominant_mode"):
+            chart.dominant_mode = None
+        self._schedule_chart_render(
+            chart,
+            sections={
+                "summary", "signs", "planets", "houses", "quadrants", "elements",
+                "nakshatra", "modal", "gender", "planet_dynamics",
+                "chart_type", "similar_charts",
+            },
+            queue_priority="interactive",
+        )
 
     def _handle_similarity_calculator_settings_changed(
         self,
@@ -35284,7 +35259,7 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
         demographic_token = ""
         if self._similar_charts_demographic_match_enabled():
             demographic_token = f"|gender:{str(getattr(chart, 'gender', None) or '').strip()}"
-        return f"{chart_scope_token}|astro_data:{astro_data_token!r}{demographic_token}"
+        return f"{chart_scope_token}|astro_data:{astro_data_token!r}|lilith:{current_lilith_mode()}{demographic_token}"
 
     def _mark_chart_analytics_sections_lucy_goosey(self, sections: set[str] | None = None) -> None:
         if sections is None:
@@ -35989,6 +35964,7 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
             )
         )
         return (
+            current_lilith_mode(),
             tuple(sorted((str(body), None if lon is None else round(float(lon), 8)) for body, lon in positions.items())),
             tuple(None if cusp is None else round(float(cusp), 8) for cusp in houses),
             aspect_signature,
@@ -36012,7 +35988,7 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
             return
         request_id = uuid.uuid4().hex
         thread = QThread(self)
-        worker = PlanetDynamicsWorker(request_id, signature, copy.deepcopy(chart))
+        worker = PlanetDynamicsWorker(request_id, signature, copy.deepcopy(chart), lilith_mode=signature[0])
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         planet_dynamics_ui_relay = PlanetDynamicsUiRelay(
@@ -36059,6 +36035,7 @@ class MainWindow(AspectPopoutMixin, QMainWindow):
             return
         current_chart.planet_dynamics_scores = scores if isinstance(scores, dict) else {}
         current_chart._planet_dynamics_scores_signature = signature
+        current_chart._planet_dynamics_lilith_mode = signature[0]
         self._schedule_chart_render(current_chart, sections={"planet_dynamics"})
 
     def _on_planet_dynamics_worker_failed(

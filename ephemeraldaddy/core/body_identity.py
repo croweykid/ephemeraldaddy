@@ -39,6 +39,7 @@ CANONICAL_LILITH_BODIES = frozenset(
 # coordinates must be regenerated instead of guessed.
 LEGACY_SEMANTIC_BODY_ALIASES: dict[str, str] = {
     "Lilith": OSCULATING_LILITH,
+    "Llilith": OSCULATING_LILITH,
     "True Lilith": OSCULATING_LILITH,
     "Lilith (true)": OSCULATING_LILITH,
     "Lilith (osculating)": OSCULATING_LILITH,

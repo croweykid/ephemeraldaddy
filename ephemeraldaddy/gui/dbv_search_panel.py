@@ -398,9 +398,7 @@ def _body_dynamics_filter_matches(chart, filters: dict[str, object]) -> bool:
 
     from ephemeraldaddy.core import db
 
-    roles = db._parse_body_dynamics_roles(getattr(chart, "body_dynamics_roles", None))
-    if body not in roles:
-        roles = db._resolve_body_dynamics_roles(chart)
+    roles = db.current_body_dynamics_roles_for_chart(chart)
     return roles.get(body) == role
 
 
@@ -1748,7 +1746,8 @@ def chart_matches_trait_filters(
     # This is a read view of the shared index, not a second numerical cache.
     # Chart-row hydration also discards it when the roster/eligibility changes.
     from ephemeraldaddy.core.prediction_norms import prediction_norms_reference
-    key = (selected, global_trait_prediction_index().revision, prediction_norms_reference().get("snapshot_id"))
+    from ephemeraldaddy.core.lilith_mode import capture_lilith_selection
+    key = (selected, global_trait_prediction_index().revision, prediction_norms_reference().get("snapshot_id"), capture_lilith_selection())
     cached = getattr(window, "_trait_search_membership", None)
     if not isinstance(cached, tuple) or cached[0] != key:
         traits = [t for t in list_traits(active_only=True) if t["name"].casefold() in selected]

@@ -250,6 +250,7 @@ from ephemeraldaddy.analysis.dnd.dnd_class_axes_v2 import (
     score_class_axes,
     score_dnd_statblock,
 )
+from ephemeraldaddy.core.lilith_mode import current_lilith_mode, visible_lilith_positions
 from ephemeraldaddy.core.chart import chart_uses_houses
 from ephemeraldaddy.analysis.human_design_reference import (
     HD_AUTHORITIES,
@@ -1613,8 +1614,8 @@ class DatabaseAnalyticsChartsMixin:
                     include = self._classify_guessed_gender(score).casefold() == label_text.casefold()
             elif chart_key == "sign_prevalence":
                 mode = str(chart_mode or getattr(self, "_prevalence_mode", "sign_prevalence"))
-                positions = getattr(chart, "positions", None) or {}
-                signs = [self._sign_from_longitude(float(lon)) for lon in positions.values()]
+                positions = visible_lilith_positions(getattr(chart, "positions", None) or {}, current_lilith_mode())
+                signs = [self._sign_from_longitude(float(lon)) for lon in positions.values() if lon is not None]
                 if mode == "elemental_prevalence":
                     element_signs = {
                         "Fire": {"Aries", "Leo", "Sagittarius"},
@@ -1627,7 +1628,7 @@ class DatabaseAnalyticsChartsMixin:
                     include = any(
                         str(get_chart_nakshatra(chart, body, float(lon))).strip()
                         == label_text
-                        for body, lon in positions.items()
+                        for body, lon in positions.items() if lon is not None
                     )
                 elif mode == "house_prevalence":
                     house_counts = _calculate_house_prevalence_counts(chart)
@@ -4975,10 +4976,9 @@ class DatabaseAnalyticsChartsMixin:
     def _persist_traits_distribution_metadata(self, *, chart_uids: tuple[str, ...], charts_by_uid: Mapping[str, Any], trait_items: list[dict[str, Any]], trait_names: list[str], chart_likelihoods: dict[str, dict[str, float]], database_averages_pct: dict[str, float]) -> None:
         """Legacy adapter; supplied cohort averages are descriptive, not DB norms."""
         index = global_trait_prediction_index()
-        for uid, scores in chart_likelihoods.items():
-            chart = charts_by_uid.get(uid)
-            if chart is not None:
-                index.persist_scores(chart, trait_items, scores)
+        # This legacy adapter has no calculation provenance. Do not stamp its
+        # externally supplied vectors with the current scoring policy.
+        index.request_missing((uid for uid in chart_uids if uid in chart_likelihoods), trait_items)
 
     def _clear_traits_distribution_analytics_cache(self, changed_chart_ids: set[int] | None = None) -> None:
         self._traits_distribution_analytics_cache = {}

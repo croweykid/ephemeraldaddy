@@ -1,4 +1,5 @@
 from ephemeraldaddy.core.chart import chart_uses_houses
+from ephemeraldaddy.core.lilith_mode import lilith_is_eligible, resolve_lilith_mode
 from ephemeraldaddy.core.astrology import sign_for_longitude
 from ephemeraldaddy.core.interpretations import (
     ASPECT_FRICTION,
@@ -225,10 +226,11 @@ def _chart_ruler_planets(chart) -> set[str]:
     }
 
 
-def calculate_planet_condition_weights(chart) -> dict[str, float]:
+def calculate_planet_condition_weights(chart, *, lilith_mode: str | None = None) -> dict[str, float]:
     """Body condition weights used by Body Dynamics multipliers."""
     use_houses = chart_uses_houses(chart)
-    planets = [body for body in PLANET_ORDER if normalize_body_name(body) in NATAL_WEIGHT]
+    lilith_mode = resolve_lilith_mode(lilith_mode)
+    planets = [body for body in PLANET_ORDER if normalize_body_name(body) in NATAL_WEIGHT and lilith_is_eligible(body, lilith_mode)]
     condition_weights = {body: 0.0 for body in planets}
     houses = getattr(chart, "houses", None) if use_houses else None
     positions = getattr(chart, "positions", {}) or {}
@@ -274,7 +276,7 @@ def _aspect_orb_factor(aspect: dict) -> float:
     return max(0.0, 1.0 - (ratio * ratio))
 
 
-def calculate_planet_dynamics_scores(chart) -> dict[str, dict[str, float]]:
+def calculate_planet_dynamics_scores(chart, *, lilith_mode: str | None = None) -> dict[str, dict[str, float]]:
     """Compute per-JONES-body dynamics scores from aspect type + pair tone."""
     positions = getattr(chart, "positions", {}) or {}
     tracked_bodies = tuple(body for body in JONES_PLANETS if body in positions)
@@ -283,7 +285,8 @@ def calculate_planet_dynamics_scores(chart) -> dict[str, dict[str, float]]:
         for body in tracked_bodies
     }
 
-    condition_weights = calculate_planet_condition_weights(chart)
+    lilith_mode = resolve_lilith_mode(lilith_mode)
+    condition_weights = calculate_planet_condition_weights(chart, lilith_mode=lilith_mode)
     for aspect in getattr(chart, "aspects", []) or []:
         p1 = normalize_body_name(str(aspect.get("p1", "")))
         p2 = normalize_body_name(str(aspect.get("p2", "")))
@@ -315,4 +318,5 @@ def calculate_planet_dynamics_scores(chart) -> dict[str, dict[str, float]]:
                 dynamics[p2][metric] += weighted_score
 
     chart.planet_dynamics_scores = dynamics
+    chart._planet_dynamics_lilith_mode = lilith_mode
     return dynamics

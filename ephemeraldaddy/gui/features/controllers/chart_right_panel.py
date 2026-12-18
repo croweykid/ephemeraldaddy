@@ -22,6 +22,7 @@ from ephemeraldaddy.gui.features.charts.cv_right_panel_stack import (
     set_chart_right_panel_container_visible,
     sync_chart_right_panel_placeholder_state,
     _predictions_panel_has_rendered_content,
+    _chart_right_panel_prediction_render_token,
 )
 
 RightPanelSection = Literal[
@@ -323,15 +324,8 @@ class ChartRightPanelController:
         return False
 
     def _prediction_render_token(self, chart: object) -> str:
-        cache_token = getattr(self._owner, "_chart_analytics_cache_token", None)
-        if callable(cache_token):
-            chart_token = str(cache_token(chart))
-        else:
-            chart_uid = str(getattr(self._owner, "current_chart_uid", "") or "").strip()
-            chart_token = f"uid:{chart_uid}" if chart_uid else f"object:{id(chart)}"
-        norms_token_fn = getattr(self._owner, "_prediction_norms_render_token", None)
-        norms_token = str(norms_token_fn()) if callable(norms_token_fn) else "prediction_norms:unavailable"
-        return f"{chart_token}|{norms_token}"
+        # Use the same token as the renderer that records last_render_chart_token.
+        return _chart_right_panel_prediction_render_token(self._owner, chart)
 
     def _install_expand_autoscroll(self) -> None:
         if self._expand_autoscroll_installed:

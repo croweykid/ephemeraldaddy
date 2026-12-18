@@ -21,7 +21,7 @@ def test_body_dynamics_roles_normalize_ui_labels():
 
 
 def test_resolves_body_dynamics_roles_from_chart_analytics_scores(monkeypatch):
-    def fake_scores(_chart):
+    def fake_scores(_chart, **kwargs):
         return {
             "Sun": {"enabling": 3.0, "antagonizing": 1.0, "escalating": 2.0},
             "Moon": {"enabling": 1.0, "antagonizing": 4.0, "escalating": 2.0},
@@ -108,3 +108,20 @@ def test_database_view_body_dynamics_filter_modes():
         chart,
         [_body_dynamics_filter("Sun", "enabler", "exclude")],
     )
+
+
+def test_roles_mode_provenance_and_recalculation(monkeypatch):
+    from ephemeraldaddy.core.lilith_mode import configure_lilith_mode
+    from ephemeraldaddy.analysis import body_dynamics_reworked
+    chart = SimpleNamespace(positions={"Sun": 0.0}, body_dynamics_roles={"Sun": "enabler"},
+                            _body_dynamics_roles_lilith_mode="Osculating Lilith",
+                            planet_dynamics_scores={"Sun": {"enabling": 9.0}})
+    monkeypatch.setattr(body_dynamics_reworked, "calculate_planet_dynamics_scores",
+                        lambda chart, **kwargs: {"Sun": {"antagonizing": 10.0}})
+    try:
+        configure_lilith_mode("Natural Lilith")
+        assert db.current_body_dynamics_roles_for_chart(chart) == {"Sun": "antagonist"}
+        payload = db._serialize_body_dynamics_roles(chart.body_dynamics_roles)
+        assert db._body_dynamics_roles_mode_from_payload(payload) == "Natural Lilith"
+    finally:
+        configure_lilith_mode("Osculating Lilith")

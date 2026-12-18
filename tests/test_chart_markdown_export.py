@@ -69,3 +69,14 @@ def test_markdown_export_sorts_and_formats_aspects_without_window_state():
     markdown = build_chart_export_markdown(chart)
 
     assert "| Sun | Conjunction | Moon | 01°00' | -01°00' |" in markdown
+
+
+def test_export_mode_filters_report_but_preserves_raw_data():
+    chart = _chart(positions={"Osculating Lilith": 10., "Mean Lilith": 20., "Natural Lilith": 30.})
+    output = build_chart_export_markdown(chart, lilith_mode="Natural Lilith")
+    report, raw = output.split("## Raw Chart Data (JSON)")
+    assert "| Aggregate Lilith mode | Natural Lilith |" in report
+    assert "| Natural Lilith |" in report
+    assert "| Mean Lilith |" not in report
+    assert "| Osculating Lilith |" not in report
+    assert all(name in raw for name in chart.positions)

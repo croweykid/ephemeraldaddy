@@ -93,6 +93,8 @@ from ephemeraldaddy.analysis.dnd.dnd_stat_calculator import (
     _calculate_stat_evidence_denominators,
 )
 from ephemeraldaddy.core.interpretations import ASPECT_SCORE_WEIGHTS
+from ephemeraldaddy.analysis.trait_signatures import trait_scoring_policy_prefix
+from ephemeraldaddy.core.lilith_mode import capture_lilith_selection, guard_lilith_selection
 from ephemeraldaddy.gui.features.charts.trait_predictions import (
     _database_norm_signature_from_state,
     _database_norm_state,
@@ -987,10 +989,14 @@ def _dnd_alignment_trait_name(trait: Mapping[str, Any]) -> str:
     return str(trait.get("name", "")).strip()
 
 
-def _dnd_alignment_cache_key(owner: Any, chart: Any) -> tuple[str, str]:
+def _dnd_alignment_cache_key(
+    owner: Any, chart: Any, *, scoring_policy: str | None = None,
+    snapshot: Mapping[str, Any] | None = None,
+) -> tuple[str, str]:
     chart_uid = _chart_prediction_cache_uid(chart)
     chart_token = _cache_key_fingerprint({
         "scope": f"uid:{chart_uid}" if chart_uid else f"object:{id(chart)}",
+        "scoring_policy": scoring_policy if scoring_policy is not None else trait_scoring_policy_prefix(),
         "birth_date": str(getattr(chart, "birth_date", "") or ""),
         "birth_time": str(getattr(chart, "birth_time", "") or ""),
         "dt_local": str(getattr(chart, "dt_local", "") or ""),
@@ -1007,33 +1013,48 @@ def _dnd_alignment_cache_key(owner: Any, chart: Any) -> tuple[str, str]:
         "rectification_range_end_minute": getattr(chart, "rectification_range_end_minute", None),
         "chart_uses_houses": bool(default_chart_uses_houses(chart)),
     })
-    return (chart_token, _dnd_alignment_norms_token(owner))
+    return (chart_token, _dnd_alignment_norms_token(owner, snapshot=snapshot))
 
 
-def _dnd_alignment_norms_token(owner: Any) -> str:
-    from ephemeraldaddy.core.prediction_norms import trait_norm_signature
+def _dnd_alignment_norms_token(owner: Any, *, snapshot: Mapping[str, Any] | None = None) -> str:
+    from ephemeraldaddy.core.prediction_norms import prediction_norms_reference, trait_norm_signature
+    snapshot = snapshot if snapshot is not None else prediction_norms_reference()
     return "dnd_alignment_norms:static:" + _cache_key_fingerprint([
-        trait_norm_signature(trait) for trait in _dnd_alignment_trait_items()
+        trait_norm_signature(trait, snapshot) for trait in _dnd_alignment_trait_items()
     ])
+
+
+def _alignment_cache_policy_matches(payload: object, scoring_policy: str) -> bool:
+    """Legacy and other-policy view payloads cannot bypass the Trait reader."""
+    return (isinstance(payload, dict) and payload.get("scoring_policy") == scoring_policy
+            and isinstance(payload.get("parts"), dict)
+            and set(ALIGNMENT_TRAIT_KEYS).issubset(payload["parts"]))
 
 
 def _dnd_alignment_score_parts(owner: Any, chart: Any, *, allow_stale: bool = False) -> dict[str, dict[str, float]]:
     """Return chart, database, and deviation values for each Fantasy RPG alignment axis."""
-    cache_key = _dnd_alignment_cache_key(owner, chart)
+    from ephemeraldaddy.core.prediction_norms import prediction_norms_reference
+    selection = capture_lilith_selection()
+    scoring_policy = trait_scoring_policy_prefix(selection[0])
+    snapshot = prediction_norms_reference()
+    cache_key = _dnd_alignment_cache_key(owner, chart, scoring_policy=scoring_policy, snapshot=snapshot)
     cached = getattr(chart, "_dnd_alignment_score_parts_cache", None)
-    if not _cache_payload_chart_uid_matches(chart, cached, require_uid=True):
+    if (not _cache_payload_chart_uid_matches(chart, cached, require_uid=True)
+            or not _alignment_cache_policy_matches(cached, scoring_policy)):
         cached = None
     owner_cache = _owner_cache_bucket(owner, "_dnd_alignment_prediction_view_cache")
     chart_cache_id = _chart_prediction_cache_identity(chart)
     if not isinstance(cached, dict):
         restored = owner_cache.get(chart_cache_id) if chart_cache_id else None
-        if not _cache_payload_chart_uid_matches(chart, restored, require_uid=True):
+        if (not _cache_payload_chart_uid_matches(chart, restored, require_uid=True)
+                or not _alignment_cache_policy_matches(restored, scoring_policy)):
             restored = None
         if not isinstance(restored, dict):
             restored = _load_persisted_dnd_prediction_payload(chart).get("alignment")
             if isinstance(restored, dict) and "chart_uid" not in restored:
                 restored["chart_uid"] = _chart_prediction_cache_uid(chart)
-        if isinstance(restored, dict):
+        if (_cache_payload_chart_uid_matches(chart, restored, require_uid=True)
+                and _alignment_cache_policy_matches(restored, scoring_policy)):
             cached = restored
             if chart_cache_id:
                 owner_cache[chart_cache_id] = restored
@@ -1043,20 +1064,30 @@ def _dnd_alignment_score_parts(owner: Any, chart: Any, *, allow_stale: bool = Fa
                 pass
     if isinstance(cached, dict) and isinstance(cached.get("parts"), dict):
         cached_key = cached.get("key")
+        if isinstance(cached_key, list):
+            cached_key = tuple(cached_key)
         if cached_key == cache_key or allow_stale:
-            return cached["parts"]
+            # Ordinary birth-data staleness is allowed in manual mode, but
+            # a different mathematical policy is never displayed as current.
+            return cached["parts"] if capture_lilith_selection() == selection else {}
     from ephemeraldaddy.analysis.dnd.alignment_predictions import alignment_parts
-    parts = alignment_parts(chart, calculate=not allow_stale)
-    if not parts:
+    parts = alignment_parts(chart, calculate=not allow_stale, selection=selection, snapshot=snapshot)
+    if not set(ALIGNMENT_TRAIT_KEYS).issubset(parts):
         return {}
-    try:
-        cache_payload = {"chart_uid": _chart_prediction_cache_uid(chart), "key": cache_key, "parts": parts, "cached_at": time.time()}
-        setattr(chart, "_dnd_alignment_score_parts_cache", cache_payload)
-        if chart_cache_id:
-            owner_cache[chart_cache_id] = cache_payload
-        _persist_dnd_prediction_payload(chart, "alignment", cache_payload)
-    except Exception:
-        pass
+    with guard_lilith_selection(selection) as current:
+        if not current:
+            return {}
+        try:
+            cache_payload = {
+                "chart_uid": _chart_prediction_cache_uid(chart), "key": cache_key,
+                "scoring_policy": scoring_policy, "parts": parts, "cached_at": time.time(),
+            }
+            setattr(chart, "_dnd_alignment_score_parts_cache", cache_payload)
+            if chart_cache_id:
+                owner_cache[chart_cache_id] = cache_payload
+            _persist_dnd_prediction_payload(chart, "alignment", cache_payload)
+        except Exception:
+            pass
     return parts
 
 
@@ -1095,8 +1126,8 @@ def build_dnd_alignment_description_html(alignment_key: str) -> str:
 def build_dnd_alignment_breakdown_html(owner: Any, chart: Any) -> str:
     """Build the default popout Chart Info math breakdown for the alignment grid."""
     parts = _dnd_alignment_score_parts(owner, chart, allow_stale=True)
-    if not parts:
-        return "<b>Fantasy RPG Alignment math</b><br>No database-normalized alignment scores are available."
+    if not set(ALIGNMENT_TRAIT_KEYS).issubset(parts):
+        return "<b>Fantasy RPG Alignment math</b><br>No complete current-policy alignment scores are available."
     rows = []
     for key in ALIGNMENT_TRAIT_KEYS:
         values = parts.get(key)
@@ -1158,6 +1189,8 @@ def resolve_dnd_official_alignment(net_good: float, net_lawful: float) -> str:
 def build_dnd_alignment_debug_summary_html(owner: Any, chart: Any) -> str:
     """Return the raw Fantasy RPG alignment deviation values shown below the grid."""
     deviations = dnd_alignment_deviations(owner, chart, allow_stale=True)
+    if not set(ALIGNMENT_TRAIT_KEYS).issubset(deviations):
+        return "<b>Alignment scores:</b><br>Complete current-policy scores are unavailable."
     good = float(deviations.get("good", 0.0))
     evil = float(deviations.get("evil", 0.0))
     lawful = float(deviations.get("lawful", 0.0))
@@ -1187,6 +1220,12 @@ def draw_dnd_alignment_grid(ax: Any, chart: Any, *, owner: Any) -> None:
     from matplotlib.colors import LinearSegmentedColormap
 
     deviations = dnd_alignment_deviations(owner, chart, allow_stale=True)
+    if not set(ALIGNMENT_TRAIT_KEYS).issubset(deviations):
+        ax.clear()
+        ax.set_axis_off()
+        ax.text(0.5, 0.5, "Alignment scores unavailable", transform=ax.transAxes,
+                ha="center", va="center", color="#bda0e4")
+        return
     good = float(deviations.get("good", 0.0))
     evil = float(deviations.get("evil", 0.0))
     lawful = float(deviations.get("lawful", 0.0))
@@ -2018,9 +2057,12 @@ class DndPredictionPanelAdapter:
         if not _cache_payload_chart_uid_matches(chart, alignment_cache, require_uid=True):
             alignment_cache = _load_persisted_dnd_prediction_payload(chart).get("alignment")
         if isinstance(alignment_cache, dict):
+            scoring_policy = trait_scoring_policy_prefix()
+            if not _alignment_cache_policy_matches(alignment_cache, scoring_policy):
+                return True
             cached_alignment_chart_token = _cache_key_chart_token(alignment_cache.get("key"))
             current_alignment_chart_token = _cache_key_chart_token(
-                _dnd_alignment_cache_key(self.owner or self, chart)
+                _dnd_alignment_cache_key(self.owner or self, chart, scoring_policy=scoring_policy)
             )
             return bool(
                 cached_alignment_chart_token is not None
@@ -2142,26 +2184,30 @@ class DndPredictionPanelAdapter:
             self._show_calculate_prompt(chart, section="dnd_statblock")
 
         if render_alignment and self.alignment_layout is not None:
+            scoring_policy = trait_scoring_policy_prefix()
             alignment_owner_cache = _owner_cache_bucket(self.owner, "_dnd_alignment_prediction_view_cache")
             alignment_cache = getattr(chart, "_dnd_alignment_score_parts_cache", None)
-            if not _cache_payload_chart_uid_matches(chart, alignment_cache, require_uid=True):
+            if (not _cache_payload_chart_uid_matches(chart, alignment_cache, require_uid=True)
+                    or not _alignment_cache_policy_matches(alignment_cache, scoring_policy)):
                 alignment_cache = None
             if not isinstance(alignment_cache, dict):
                 restored_alignment = alignment_owner_cache.get(self._chart_cache_identity(chart))
-                if not _cache_payload_chart_uid_matches(chart, restored_alignment, require_uid=True):
+                if (not _cache_payload_chart_uid_matches(chart, restored_alignment, require_uid=True)
+                        or not _alignment_cache_policy_matches(restored_alignment, scoring_policy)):
                     restored_alignment = None
                 if not isinstance(restored_alignment, dict):
                     restored_alignment = _load_persisted_dnd_prediction_payload(chart).get("alignment")
                     if isinstance(restored_alignment, dict) and "chart_uid" not in restored_alignment:
                         restored_alignment["chart_uid"] = _chart_prediction_cache_uid(chart)
-                if isinstance(restored_alignment, dict):
+                if (_cache_payload_chart_uid_matches(chart, restored_alignment, require_uid=True)
+                        and _alignment_cache_policy_matches(restored_alignment, scoring_policy)):
                     alignment_cache = restored_alignment
                     try:
                         setattr(chart, "_dnd_alignment_score_parts_cache", alignment_cache)
                     except Exception:
                         pass
             if isinstance(alignment_cache, dict):
-                current_alignment_key = _dnd_alignment_cache_key(self.owner or self, chart)
+                current_alignment_key = _dnd_alignment_cache_key(self.owner or self, chart, scoring_policy=scoring_policy)
                 cached_alignment_key = alignment_cache.get("key")
                 cached_alignment_chart_token = _cache_key_chart_token(cached_alignment_key)
                 current_alignment_chart_token = _cache_key_chart_token(current_alignment_key)
