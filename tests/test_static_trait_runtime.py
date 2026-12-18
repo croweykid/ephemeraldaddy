@@ -812,3 +812,99 @@ def test_mode_change_during_persistence_preflight_rejects_old_signature(populati
         assert not db.get_chart_trait_likelihoods(chart.chart_uid)
     finally:
         configure_lilith_mode(previous)
+
+
+def _alignment_norms(paths, traits):
+    paths.personal.write_text(json.dumps({
+        "version": 1, "snapshot_id": "alignment",
+        "trait_baselines": {f"uid:{trait['uid']}": {"db_average": 50} for trait in traits},
+    }))
+
+
+def test_alignment_writer_persists_original_policy_and_reader_rejects_stale_axes(population, monkeypatch):
+    from ephemeraldaddy.analysis.dnd.alignment_predictions import alignment_parts, alignment_traits
+    from ephemeraldaddy.core.lilith_mode import configure_lilith_mode, current_lilith_mode
+    index, _, charts, calls, paths = population
+    chart = next(iter(charts.values()))
+    traits = alignment_traits()
+    _alignment_norms(paths, traits)
+    previous = current_lilith_mode()
+    try:
+        configure_lilith_mode("Osculating Lilith")
+        calculated = alignment_parts(chart, calculate=True)
+        assert set(calculated) == {"good", "evil", "lawful", "chaotic"}
+        assert all(part == {"chart": 80., "database": 50., "deviation": 30.}
+                   for part in calculated.values())
+        cached = index.results_for_uids([chart.chart_uid], traits)[chart.chart_uid]
+        assert len(cached.likelihoods) == 4 and not cached.stale_trait_names
+        assert alignment_parts(chart) == calculated
+        assert len(calls) == 1
+
+        configure_lilith_mode("Mean Lilith")
+        assert alignment_parts(chart) == {}
+        assert len(calls) == 1  # read-only: never recalculate stale axes in render
+        configure_lilith_mode("Osculating Lilith")
+        assert alignment_parts(chart) == calculated
+
+        # A partial current-policy vector cannot be classified as neutral on
+        # its missing axis. A raw score with legacy provenance is not current.
+        conn = db._get_conn()
+        with conn:
+            conn.execute("UPDATE chart_trait_likelihoods SET chart_signature='legacy' "
+                         "WHERE chart_uid=? AND trait_uid=?", (chart.chart_uid, traits[0]["uid"]))
+        conn.close()
+        assert alignment_parts(chart) == {}
+        assert len(calls) == 1
+    finally:
+        configure_lilith_mode(previous)
+
+
+@pytest.mark.parametrize("switch_back", [False, True])
+def test_alignment_calculation_discards_inflight_mode_change(population, monkeypatch, switch_back):
+    from ephemeraldaddy.analysis.dnd.alignment_predictions import alignment_parts, alignment_traits
+    from ephemeraldaddy.core.lilith_mode import configure_lilith_mode, current_lilith_mode, resolve_lilith_mode
+    _, _, charts, _, paths = population
+    chart = next(iter(charts.values()))
+    _alignment_norms(paths, alignment_traits())
+    previous = current_lilith_mode()
+    try:
+        configure_lilith_mode("Osculating Lilith")
+        def scorer(chart, items, **kwargs):
+            assert resolve_lilith_mode() == "Osculating Lilith"
+            configure_lilith_mode("Mean Lilith")
+            if switch_back:
+                configure_lilith_mode("Osculating Lilith")
+            return {t["name"]: 75. for t in items}
+        monkeypatch.setattr(runtime, "calculate_trait_likelihoods", scorer)
+        assert alignment_parts(chart, calculate=True) == {}
+        assert not db.get_chart_trait_likelihoods(chart.chart_uid)
+    finally:
+        configure_lilith_mode(previous)
+
+
+def test_alignment_unsaved_chart_scores_without_database_write(population, monkeypatch):
+    from ephemeraldaddy.analysis.dnd.alignment_predictions import alignment_parts, alignment_traits
+    index, _, charts, _, paths = population
+    chart = copy.deepcopy(next(iter(charts.values())))
+    chart.chart_uid = ""
+    _alignment_norms(paths, alignment_traits())
+    monkeypatch.setattr(runtime, "calculate_trait_likelihoods",
+                        lambda chart, items, **kw: {t["name"]: 75. for t in items})
+    monkeypatch.setattr(index, "persist_scores", lambda *a, **kw: pytest.fail("unsaved chart persisted"))
+    assert set(alignment_parts(chart, calculate=True)) == {"good", "evil", "lawful", "chaotic"}
+
+
+def test_dominance_scoring_version_bump_invalidates_saved_trait_likelihoods(population, monkeypatch):
+    from ephemeraldaddy.analysis import trait_signatures
+    index, traits, charts, calls, _ = population
+    uid = next(iter(charts))
+    index.refresh_uids([uid], traits)
+    assert not index.results_for_uids([uid], traits)[uid].stale_trait_names
+    original = db.get_chart_trait_likelihoods(uid)
+    monkeypatch.setattr(trait_signatures, "TRAIT_AGGREGATE_SCORING_VERSION",
+                        trait_signatures.TRAIT_AGGREGATE_SCORING_VERSION + 1)
+    result = index.results_for_uids([uid], traits)[uid]
+    assert result.stale_policy_trait_names == {"Artist", "Builder"}
+    assert result.stale_trait_names == {"Artist", "Builder"}
+    assert db.get_chart_trait_likelihoods(uid) == original
+    assert len(calls) == 1  # revision checking needs no scoring or migration

@@ -34,6 +34,11 @@ def trait_definition_signature(trait: Mapping[str, Any]) -> str:
     return stable_hash(analytical_mapping_signature(trait.get("profile", {}), strip_uids=True))
 
 
+# Mathematical compatibility revision, not the SQLite schema version.
+# Bump whenever a calculation change can alter a Trait likelihood: body,
+# house, sign or nakshatra dominance, prevalence, Body Dynamics, weighting,
+# etc. Do not bump for renames, formatting or equivalent refactors. The
+# prefix invalidates persisted predictions and dependent validation reports.
 TRAIT_AGGREGATE_SCORING_VERSION = 2
 
 

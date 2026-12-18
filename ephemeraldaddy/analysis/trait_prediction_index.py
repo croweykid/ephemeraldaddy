@@ -502,12 +502,22 @@ class TraitPredictionIndex:
                 )
         return True
 
-    def score_chart(self, chart: Any, traits: list[dict[str, Any]], *, persist: bool = True) -> dict[str, float]:
-        selection = capture_lilith_selection()
+    def score_chart(
+        self, chart: Any, traits: list[dict[str, Any]], *, persist: bool = True,
+        selection: LilithSelection | None = None,
+        snapshot: Mapping[str, Any] | None = None,
+    ) -> dict[str, float]:
+        """Canonical single-chart scoring; queued callers may supply their dispatch context."""
+        selection = selection if selection is not None else capture_lilith_selection()
+        if capture_lilith_selection() != selection:
+            return {}
         signature = chart_prediction_signature(chart, lilith_mode=selection[0])
         scores = self.chart_likelihoods(chart, traits, chart_signature=signature, selection=selection)
         if persist and scores:
-            self.persist_scores(chart, traits, scores, chart_signature=signature, selection=selection)
+            self.persist_scores(
+                chart, traits, scores, chart_signature=signature, selection=selection,
+                snapshot=snapshot,
+            )
         return scores if capture_lilith_selection() == selection else {}
 
     def collect(self, chart_uids: Iterable[str], traits: list[dict[str, Any]], *,

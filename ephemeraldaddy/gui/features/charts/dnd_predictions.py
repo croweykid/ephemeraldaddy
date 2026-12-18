@@ -56,6 +56,8 @@ class DndPredictionPanelAdapter(_CoreDndPredictionPanelAdapter):
         )
         from ephemeraldaddy.gui.features.predictions.alignment_refresh import AlignmentRefreshController
         from PySide6.QtCore import QObject
+        from ephemeraldaddy.core.lilith_mode import capture_lilith_selection
+        from ephemeraldaddy.analysis.trait_signatures import trait_scoring_policy_prefix
         parent = self.owner if isinstance(self.owner, QObject) else None
         controller = parent.findChild(AlignmentRefreshController, "prediction-alignment-refresh") if parent is not None else None
         if controller is None and parent is not None:
@@ -65,13 +67,23 @@ class DndPredictionPanelAdapter(_CoreDndPredictionPanelAdapter):
             if chart is None or self.is_placeholder_chart(chart) or "dnd_alignment" not in effective_sections:
                 controller.invalidate()
             elif "dnd_alignment" in effective_sections and self.alignment_layout is not None:
+                selection = capture_lilith_selection()
+                scoring_policy = trait_scoring_policy_prefix(selection[0])
+
                 def attach(parts: dict[str, Any]) -> None:
+                    if capture_lilith_selection() != selection:
+                        return
+                    if not set(_core.ALIGNMENT_TRAIT_KEYS).issubset(parts):
+                        return
                     chart._dnd_alignment_score_parts_cache = {
                         "chart_uid": _core._chart_prediction_cache_uid(chart),
-                        "key": _core._dnd_alignment_cache_key(self.owner or self, chart),
+                        "key": _core._dnd_alignment_cache_key(self.owner or self, chart, scoring_policy=scoring_policy),
+                        "scoring_policy": scoring_policy,
                         "parts": parts,
                     }
                 def ready(parts: dict[str, Any]) -> None:
+                    if capture_lilith_selection() != selection:
+                        return
                     attach(parts)
                     super(DndPredictionPanelAdapter, self).render(chart, metric_panel_renderer, visible_sections={"dnd_alignment"})
                 cached = controller.request(chart, ready)

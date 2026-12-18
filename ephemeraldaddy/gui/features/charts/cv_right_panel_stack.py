@@ -31,6 +31,8 @@ from PySide6.QtWidgets import (
 )
 
 from ephemeraldaddy.core.chart import chart_uses_houses
+from ephemeraldaddy.core.lilith_mode import capture_lilith_selection
+from ephemeraldaddy.analysis.trait_signatures import trait_scoring_policy_prefix
 from ephemeraldaddy.core.interpretations import MODE_KEYWORDS
 from ephemeraldaddy.gui.features.charts.prediction_loading_labels import (
     start_prediction_loading_blink,
@@ -1043,7 +1045,8 @@ def _chart_right_panel_prediction_render_token(owner: object, chart: object) -> 
 
     norms_token_fn = getattr(owner, "_prediction_norms_render_token", None)
     norms_token = str(norms_token_fn()) if callable(norms_token_fn) else "prediction_norms:unavailable"
-    return f"{chart_token}|{norms_token}"
+    selection = capture_lilith_selection()
+    return f"{chart_token}|{norms_token}|{trait_scoring_policy_prefix(selection[0])}|selection:{selection[1]}"
 
 
 def _chart_display_name(chart: object | None) -> str:
