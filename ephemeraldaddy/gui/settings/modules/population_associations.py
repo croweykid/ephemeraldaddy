@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (
 )
 
 from ephemeraldaddy.analysis import trait_validation as validation
-from ephemeraldaddy.gui.settings.modules.trait_validation import _TaskDialog, _Work
+from ephemeraldaddy.gui.settings.modules.trait_validation import _Work
+from ephemeraldaddy.gui.settings.modules.validation_research import PlotSelection, ResearchGraphPopout
 
 _BAR_ROLE = Qt.UserRole + 1
 _ROW_ROLE = Qt.UserRole + 2
@@ -49,13 +50,117 @@ def _number_item(value):
     return item
 
 
+def _association_value(mode, row):
+    return row["correlation"] if mode == "trait_trait" else (row["mean_percentile"] - 50) / 50
+
+
+def _association_headers(mode):
+    correlation = mode == "trait_trait"
+    return [
+        "Population" if mode == "trait_population" else "Trait",
+        "Inverse   |   Positive" if correlation else "0      50      100",
+        "Rank correlation" if correlation else "Mean percentile",
+        "Scored", "Eligible", "Adjusted p (approx.)",
+    ]
+
+
+def _association_items(mode, position, row):
+    correlation = mode == "trait_trait"
+    name = QTableWidgetItem(f"{row['name']} ({row['kind']})"
+                            if mode == "trait_population" else row["name"])
+    name.setData(_ROW_ROLE, position)
+    bar = QTableWidgetItem()
+    bar.setData(_BAR_ROLE, _association_value(mode, row))
+    number = row["correlation"] if correlation else row["mean_percentile"]
+    return (name, bar, _number_item(round(number, 3)),
+            _number_item(row["count"]), _number_item(row["population_count"]),
+            _number_item(None if correlation else row.get("adjusted_p_approx")))
+
+
+def _configure_graph_table(table):
+    table.setEditTriggers(QTableWidget.NoEditTriggers)
+    table.setSelectionBehavior(QTableWidget.SelectRows)
+    table.setSelectionMode(QTableWidget.SingleSelection)
+    table.setAlternatingRowColors(True)
+    table.setItemDelegateForColumn(1, _CenteredBarDelegate(table))
+    table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+    table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+
+
+def _association_target(report, position):
+    row = report["results"][position]
+    mode = report.get("mode", "trait_population")
+    label = f"{row['name']} ({row['kind']})" if mode == "trait_population" else row["name"]
+    coverage = f"{row['count']:,} of {row['population_count']:,}"
+    if mode == "trait_trait":
+        detail = (f"Compared with {report['trait']}: Spearman rank correlation "
+                  f"{row['correlation']:+.3f}. {coverage} eligible charts have both scores. "
+                  "These charts are the shared scored population, not a list of positive matches.")
+    else:
+        detail = (f"Compared with {report['trait']}: mean prediction percentile "
+                  f"{row['mean_percentile']:.3f} (reference midpoint 50). "
+                  f"{coverage} eligible population charts scored.")
+        adjusted_p = row.get("adjusted_p_approx")
+        if adjusted_p is not None:
+            detail += f" Adjusted p (approx.): {adjusted_p:.4g}."
+    value = _association_value(mode, row)
+    color = "#76b6a5" if value > 0 else "#c87979" if value < 0 else "#bda0e4"
+    return PlotSelection(label, detail, tuple(row["uids"]), color, key=str(position))
+
+
+class _AssociationDetailPlot(QTableWidget):
+    """Scrollable horizontal graph with one selectable bar and label per row."""
+    def __init__(self, source, parent, on_select):
+        super().__init__(len(source.positions), 6, parent)
+        _configure_graph_table(self)
+        self.setHorizontalHeaderLabels(_association_headers(source.mode))
+        self.setToolTip("Click a bar or label to update Chart Info")
+        self.selections = source.targets()
+        for i, position in enumerate(source.positions):
+            row = source.report["results"][position]
+            for j, item in enumerate(_association_items(source.mode, position, row)):
+                self.setItem(i, j, item)
+        self.cellClicked.connect(lambda row, _column: on_select(self.selections[row]))
+
+    def select_target(self, target):
+        row = self.selections.index(target)
+        self.setCurrentCell(row, 0)
+        self.selectRow(row)
+        self.scrollToItem(self.item(row, 0))
+
+
+class _AssociationGraphSource:
+    """Freeze the report and visible graph order rather than rerunning a scan."""
+    def __init__(self, dialog):
+        self.dialog = dialog
+        self.report = dialog.report
+        self.mode = self.report.get("mode", "trait_population")
+        self.title = f"Population Associations — {self.report['trait']}"
+        self.chart_opener = dialog.chart_opener
+        self.trait_selector = None
+        self.positions = tuple(dialog.table.item(i, 0).data(_ROW_ROLE)
+                               for i in range(dialog.table.rowCount()))
+        self.selections = tuple(_association_target(self.report, position)
+                                for position in self.positions)
+
+    def targets(self):
+        return self.selections
+
+    def window(self):
+        return self.dialog
+
+    def create_detail_plot(self, parent, on_select):
+        return _AssociationDetailPlot(self, parent, on_select)
+
+
 class PopulationAssociationsDialog(QDialog):
-    def __init__(self, *, traits, focal_uid, collections_snapshot, parent=None):
+    def __init__(self, *, traits, focal_uid, collections_snapshot, parent=None, chart_opener=None):
         super().__init__(parent)
         self.setWindowTitle("Population Associations")
         self.resize(880, 680)
         self.traits = tuple(traits)
         self.collections_snapshot = collections_snapshot
+        self.chart_opener = chart_opener
         self.report = None
         self.work = None
         root = QVBoxLayout(self)
@@ -104,13 +209,14 @@ class PopulationAssociationsDialog(QDialog):
         self.status.setWordWrap(True)
         root.addWidget(self.status)
         self.table = QTableWidget(0, 6)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.table.setAlternatingRowColors(True)
-        self.table.setItemDelegateForColumn(1, _CenteredBarDelegate(self.table))
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.table.cellDoubleClicked.connect(self._show_members)
+        _configure_graph_table(self.table)
+        self.table.setToolTip("Click a bar or label to open graph and Chart Info")
+        self.table.cellClicked.connect(
+            lambda row, column: self._show_members(row, column) if column in (0, 1) else None
+        )
+        self.table.cellDoubleClicked.connect(
+            lambda row, column: self._show_members(row, column) if column > 1 else None
+        )
         root.addWidget(self.table, 1)
         foot = QHBoxLayout()
         root.addLayout(foot)
@@ -233,56 +339,29 @@ class PopulationAssociationsDialog(QDialog):
         if not self.report:
             return
         mode = self.report.get("mode", "trait_population")
-        correlation = mode == "trait_trait"
         rows = self.report["results"]
         source, polarity = self.source.currentIndex(), self.polarity.currentIndex()
         def value(row):
-            return row["correlation"] if correlation else (row["mean_percentile"] - 50) / 50
+            return _association_value(mode, row)
         filtered = [(position, row) for position, row in enumerate(rows)
                     if (mode != "trait_population" or source == 0
                         or row["kind"] == ("Tag" if source == 1 else "Collection"))
                     and (polarity == 0 or (value(row) > 0 if polarity == 1 else value(row) < 0))]
         self.table.setSortingEnabled(False)
-        self.table.setHorizontalHeaderLabels([
-            "Population" if mode == "trait_population" else "Trait",
-            "Inverse   |   Positive" if correlation else "0      50      100",
-            "Rank correlation" if correlation else "Mean percentile",
-            "Scored", "Eligible", "Adjusted p (approx.)",
-        ])
+        self.table.setHorizontalHeaderLabels(_association_headers(mode))
         self.table.setRowCount(len(filtered))
         for i, (position, row) in enumerate(filtered):
-            name = QTableWidgetItem(f"{row['name']} ({row['kind']})"
-                                    if mode == "trait_population" else row["name"])
-            name.setData(_ROW_ROLE, position)
-            bar = QTableWidgetItem()
-            bar.setData(_BAR_ROLE, value(row))
-            number = row["correlation"] if correlation else row["mean_percentile"]
-            for j, item in enumerate((name, bar, _number_item(round(number, 3)),
-                                      _number_item(row["count"]), _number_item(row["population_count"]),
-                                      _number_item(None if correlation else row.get("adjusted_p_approx")))):
+            for j, item in enumerate(_association_items(mode, position, row)):
                 self.table.setItem(i, j, item)
         self.table.setSortingEnabled(True)
         self.table.sortItems(2, Qt.DescendingOrder)
         self.copy_button.setEnabled(self.work is None)
 
     def _show_members(self, row, _column):
-        item = self.table.item(row, 0)
-        if item is None:
+        if self.work is not None or self.report is None or not 0 <= row < self.table.rowCount():
             return
-        position = item.data(_ROW_ROLE)
-        if self.report is None or position is None:
-            return
-        uids = tuple(self.report["results"][position]["uids"])
-        def task(cancelled, progress):
-            from ephemeraldaddy.core import db
-            labels = {}
-            for offset in range(0, len(uids), 512):
-                if cancelled():
-                    return None
-                labels.update(db.prediction_chart_labels(uids[offset:offset+512]))
-            return "\n".join(f"{labels.get(uid, 'Unavailable chart')} [{uid}]"
-                              for uid in sorted(uids, key=lambda uid: labels.get(uid, uid).casefold()))
-        dialog = _TaskDialog("Associated charts — " + item.text(), task, self)
+        source = _AssociationGraphSource(self)
+        dialog = ResearchGraphPopout(source, source.targets()[row])
         dialog.exec()
         dialog.deleteLater()
 

@@ -435,6 +435,7 @@ class TraitValidationPanel(QWidget):
                         if not t.get("archived") or validation.trait_uid(t) == self.current_uid()
                         or self.archived.isChecked()],
                 focal_uid=self.current_uid(), collections_snapshot=self.collections_snapshot, parent=self,
+                chart_opener=self.open_chart,
             )
             dialog.exec()
             dialog.deleteLater()

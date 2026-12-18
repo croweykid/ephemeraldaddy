@@ -37,6 +37,7 @@ class PlotSelection:
     chart_uids: tuple[str, ...] = ()
     color: str = "#bda0e4"
     trait_uid: str = ""
+    key: str = ""  # Disambiguate distinct graph rows with identical evidence.
 
 
 def _decile_label(i):
@@ -133,6 +134,18 @@ class ResearchPlot(QWidget):
                     previous = p
         painter.end()
 
+    def create_detail_plot(self, parent, on_select):
+        return ResearchPlot(
+            title=self.title, x_label=self.x_label, y_label=self.y_label,
+            x_max=self.x_max, y_max=self.y_max, series=self.series,
+            bars=self.bars, chance=self.chance, labels=self.labels,
+            on_select=on_select, parent=parent,
+        )
+
+    def select_target(self, target):
+        self.active = target
+        self.update()
+
     def targets(self):
         # Preserve order and eliminate identical chance/observed targets.
         return tuple(dict.fromkeys(
@@ -180,12 +193,7 @@ class ResearchGraphPopout(QDialog):
         self.resize(980, 720)
         self.setMinimumSize(680, 500)
         root = QVBoxLayout(self)
-        self.plot = ResearchPlot(
-            title=source.title, x_label=source.x_label, y_label=source.y_label,
-            x_max=source.x_max, y_max=source.y_max, series=source.series,
-            bars=source.bars, chance=source.chance, labels=source.labels,
-            on_select=self._select, parent=self,
-        )
+        self.plot = source.create_detail_plot(self, self._select)
         root.addWidget(self.plot, 3)
         self.info = create_graph_chart_info_panel(self)
         root.addWidget(QLabel("Chart Info"))
@@ -220,8 +228,7 @@ class ResearchGraphPopout(QDialog):
 
     def _select(self, target):
         self.selection = target
-        self.plot.active = target
-        self.plot.update()
+        self.plot.select_target(target)
         self.picker.blockSignals(True)
         self.picker.setCurrentIndex(self.selections.index(target))
         self.picker.blockSignals(False)
