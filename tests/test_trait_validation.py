@@ -57,3 +57,27 @@ def test_local_tag_links_and_immutable_runs(tmp_path, monkeypatch):
     assert first != second
     assert v.load_links("TRAIT") == {"positive": ["Art", "Music"], "anti": [], "match": "all"}
     assert v._read(first, {})["results"] == [1]
+
+
+def test_trait_correlation_uses_only_shared_coverage_and_preserves_ties():
+    left = {"A": 1, "B": 1, "C": 4, "D": 5, "only_left": 100}
+    right = {"A": 7, "B": 7, "C": 2, "D": 1, "only_right": 100}
+    rho, common = v.rank_correlation(left, right)
+    assert common == ["A", "B", "C", "D"]
+    assert isclose(rho, -1.0)
+    assert v.rank_correlation(left, {uid: 1 for uid in left})[0] is None
+
+
+def test_population_keys_resolve_hierarchical_tags_without_duplicate_charts():
+    rows = [
+        {"chart_uid": "A", "tags": ["Art.Painting", "art.Sculpture"], "source": "personal",
+         "chart_type": "personal", "relationship_types": []},
+        {"chart_uid": "B", "tags": ["art"], "source": "personal",
+         "chart_type": "personal", "relationship_types": []},
+    ]
+    groups = v.population_memberships(rows, [{"id": "art_collection", "name": "Art",
+                                              "chart_uids": ["A"]}], with_keys=True)
+    tag = next(g for g in groups if g[0] == "Tag" and g[2] == "art")
+    collection = next(g for g in groups if g[0] == "Collection" and g[2] == "art_collection")
+    assert tag[3] == {"A", "B"}
+    assert collection[3] == {"A"}

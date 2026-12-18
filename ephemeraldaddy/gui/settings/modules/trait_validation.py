@@ -123,7 +123,7 @@ class _TagDialog(QDialog):
 
         def load(cancelled, progress):
             from ephemeraldaddy.core import db
-            rows = db.trait_validation_population_rows()
+            rows = validation.eligible_population_rows()
             counts = {}
             for row in rows:
                 if cancelled():
@@ -224,9 +224,10 @@ class _AnalysisDialog(_TaskDialog):
 
 
 class TraitValidationPanel(QWidget):
-    def __init__(self, *, rate_trait, collections_snapshot, parent=None):
+    def __init__(self, *, rate_trait, collections_snapshot, parent=None, open_chart=None):
         super().__init__(parent)
         self.rate_trait = rate_trait
+        self.open_chart = open_chart
         self.collections_snapshot = collections_snapshot
         self.traits = {}
         self.work = None
@@ -267,6 +268,10 @@ class TraitValidationPanel(QWidget):
         rl.addWidget(self.anti)
         self.rating = QLabel()
         rl.addWidget(self.rating)
+        self.publisher = QLabel()
+        self.publisher.setWordWrap(True)
+        self.publisher.setTextFormat(Qt.PlainText)
+        rl.addWidget(self.publisher)
         self.links = QPushButton("Link Tags…")
         self.links.clicked.connect(self._link)
         rl.addWidget(self.links)
@@ -275,11 +280,19 @@ class TraitValidationPanel(QWidget):
             ("Population Associations", lambda: self._analysis("associations")),
             ("Find Known Matches", lambda: self._analysis("retrieval")),
             ("Rate Accuracy", self._rate),
+            ("Compare Sample Groups", lambda: self._research("samples")),
+            ("Compare Against Chance", lambda: self._research("controls")),
         ):
             button = QPushButton(label + "…")
             button.clicked.connect(callback)
             rl.addWidget(button)
             self.tools.append(button)
+        self.history_button = QPushButton("Previous Results…")
+        self.history_button.clicked.connect(self._history)
+        rl.addWidget(self.history_button)
+        self.dashboard_button = QPushButton("Release readiness / comparative performance…")
+        self.dashboard_button.clicked.connect(self._dashboard)
+        rl.addWidget(self.dashboard_button)
         self.status = QLabel("Select a Trait to investigate its predictions.")
         self.status.setWordWrap(True)
         rl.addWidget(self.status)
@@ -296,7 +309,14 @@ class TraitValidationPanel(QWidget):
             return
         def load(cancelled, progress):
             from ephemeraldaddy.analysis.traits import list_traits
-            return list_traits()
+            from ephemeraldaddy.analysis.validation_history import bundled_summary_for_trait
+            traits = list_traits()
+            for trait in traits:
+                try:
+                    trait["_publisher_validation"] = bundled_summary_for_trait(trait)
+                except (OSError, ValueError, TypeError, AttributeError):
+                    trait["_publisher_validation"] = None
+            return traits
         self.status.setText("Loading Traits…")
         self.work = _Work(load)
         self.work.signals.result.connect(self._loaded, Qt.QueuedConnection)
@@ -348,9 +368,15 @@ class TraitValidationPanel(QWidget):
         self.title.setText(trait["name"] if trait else "All Traits")
         self.description.setText(trait.get("description", "") if trait else
                                  f"{len(self.traits)} Traits. Select an individual Trait to run an analysis.")
-        for control in (self.sample, self.anti, self.links, *self.tools):
+        for control in (self.sample, self.anti, self.links, *self.tools[1:]):
             control.setVisible(trait is not None)
+        # Population → Traits is also available from the All Traits roster.
+        self.tools[0].setVisible(bool(self.traits))
         self.rating.setVisible(trait is not None)
+        self.publisher.hide()
+        self.dashboard_button.setVisible(trait is None)
+        self.dashboard_button.setEnabled(bool(self.traits))
+        self.history_button.setEnabled(bool(self.traits))
         if not trait:
             return
         profile = trait["profile"]
@@ -366,6 +392,14 @@ class TraitValidationPanel(QWidget):
             button.setEnabled(bool(known))
         accuracy = trait.get("perceived_accuracy")
         self.rating.setText("Perceived accuracy: " + (f"{accuracy:.2f} / 5" if accuracy is not None else "Unrated"))
+        publisher = trait.get("_publisher_validation")
+        if publisher:
+            summary = publisher["summary"]
+            matches = publisher["definition_matches"]
+            self.publisher.setText("Publisher research — " + ("matching Trait definition" if matches else "earlier Trait definition")
+                + f" · {summary.get('reference_scored', 0)} documented charts scored · {summary.get('created_at', '')[:10]}."
+                + " Separate from your local validation; scoring context may differ.")
+            self.publisher.show()
         self.links.setText("Link Tag(s) to " + trait["name"])
 
     def _sample(self, anti):
@@ -389,10 +423,26 @@ class TraitValidationPanel(QWidget):
     def _rate(self):
         trait = self.current_trait()
         if trait:
-            self.rate_trait(trait)
+            from ephemeraldaddy.gui.settings.modules.validation_research import launch_assessment
+            launch_assessment(self, trait, self.rate_trait, chart_opener=self.open_chart)
             self.refresh()
 
     def _analysis(self, kind):
+        if kind == "associations":
+            from ephemeraldaddy.gui.settings.modules.population_associations import PopulationAssociationsDialog
+            dialog = PopulationAssociationsDialog(
+                traits=[t for t in self.traits.values()
+                        if not t.get("archived") or validation.trait_uid(t) == self.current_uid()
+                        or self.archived.isChecked()],
+                focal_uid=self.current_uid(), collections_snapshot=self.collections_snapshot, parent=self,
+                chart_opener=self.open_chart,
+            )
+            dialog.exec()
+            dialog.deleteLater()
+            return
+        self._research(kind)
+
+    def _research(self, kind):
         trait = self.current_trait()
         if not trait:
             return
@@ -400,28 +450,46 @@ class TraitValidationPanel(QWidget):
         config.setWindowTitle("Analysis options — " + trait["name"])
         layout = QFormLayout(config)
         outside = QCheckBox("Exclude recorded original and anti-trait samples")
-        layout.addRow(outside)
-        minimum = QSpinBox()
-        minimum.setRange(2, 100000)
-        minimum.setValue(20)
-        if kind == "associations":
-            layout.addRow("Minimum scored population", minimum)
+        if kind != "samples":
+            layout.addRow(outside)
+        control = QComboBox()
+        for label, key in (("Birth decade", "decade"), ("Recorded gender", "gender"),
+                           ("Birth decade + recorded gender", "both")):
+            control.addItem(label, key)
+        if kind == "controls":
+            layout.addRow("Compare within", control)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(config.accept)
         buttons.rejected.connect(config.reject)
         layout.addRow(buttons)
         if config.exec() != QDialog.Accepted:
             return
-        selected_outside, selected_min = outside.isChecked(), minimum.value()
-        collections = self.collections_snapshot()
-        def task(cancelled, progress):
-            return validation.run_validation(trait, kind=kind, collections=collections,
-                                             minimum=selected_min, outside=selected_outside,
-                                             cancelled=cancelled, progress=progress)
-        dialog = _AnalysisDialog(("Population Associations" if kind == "associations" else "Find Known Matches")
-                                 + " — " + trait["name"], task, self)
+        from ephemeraldaddy.gui.settings.modules.validation_research import ResearchDialog
+        dialog = ResearchDialog(trait, kind, outside.isChecked() if kind != "samples" else False,
+                                control.currentData(), self, chart_opener=self.open_chart)
         dialog.exec()
         dialog.deleteLater()
+
+    def _history(self):
+        from ephemeraldaddy.gui.settings.modules.validation_research import HistoryDialog
+        dialog = HistoryDialog(tuple(self.traits.values()), self.current_uid(), self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _dashboard(self):
+        from ephemeraldaddy.gui.settings.modules.validation_research import DashboardDialog
+        traits = tuple(t for t in self.traits.values()
+                       if self.archived.isChecked() or not t.get("archived"))
+        dialog = DashboardDialog(traits, self._select_uid, self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _select_uid(self, uid):
+        self.search.clear()
+        for i in range(self.roster.count()):
+            if self.roster.item(i).data(Qt.UserRole) == uid:
+                self.roster.setCurrentRow(i)
+                break
 
 
 def populate_traits_tabs(owner, section_layout):
@@ -442,8 +510,17 @@ def populate_traits_tabs(owner, section_layout):
             return []
         return [entry for entry in values if isinstance(entry, dict)] if isinstance(values, list) else []
 
+    def open_chart(uid):
+        # Same UID-based Chart Editor navigation used by Database Analytics.
+        route = getattr(owner, "_on_similar_chart_link_activated", None)
+        if callable(route):
+            route(uid, transition_to_chart_view=True)
+        else:
+            owner.load_chart_by_uid(uid, from_chart_link=True)
+
     panel = TraitValidationPanel(rate_trait=lambda trait: rate_trait_accuracy(owner, trait),
-                                 collections_snapshot=collections_snapshot, parent=tabs)
+                                 collections_snapshot=collections_snapshot, parent=tabs,
+                                 open_chart=open_chart)
     tabs.addTab(panel, "Validation")
     tabs.currentChanged.connect(lambda index: panel.refresh() if index == 1 else None)
     section_layout.addWidget(tabs, 1)

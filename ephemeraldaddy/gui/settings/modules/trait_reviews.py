@@ -96,6 +96,8 @@ class RateAccuracyDialog(QDialog):
         save: Callable[[list[dict[str, Any]]], None],
         trait_profile: Mapping[str, Any] | None = None,
         parent: QWidget | None = None,
+        assessment_mode: str = "legacy",
+        blind: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"Rate Accuracy — {trait_name}")
@@ -103,6 +105,8 @@ class RateAccuracyDialog(QDialog):
         self._entries = normalize_accuracy_rankings(entries)
         self._save = save
         self._trait_profile = dict(trait_profile or {})
+        self._assessment_mode = assessment_mode
+        self._blind = bool(blind)
         # Only a known positive source cohort makes out-of-sample membership
         # verifiable. Exclude any imported antithesis training samples too.
         positive_uids = {
@@ -135,7 +139,12 @@ class RateAccuracyDialog(QDialog):
         )
         help_label.setWordWrap(True)
         layout.addWidget(help_label)
-        self.status_label = QLabel("Loading the top 40 predictions above DB norm…")
+        if self._assessment_mode != "legacy":
+            help_label.setText("Rate each chart from 1–5, or mark Insufficient info. "
+                               "The randomized assessment order is frozen; scores are concealed. "
+                               "This review is stored separately from your existing ratings.")
+        self.status_label = QLabel("Loading assessment cohort…" if self._assessment_mode != "legacy"
+                                   else "Loading the top 40 predictions above DB norm…")
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
         self.average_label = QLabel()
@@ -147,7 +156,7 @@ class RateAccuracyDialog(QDialog):
             "Uses the same saved review cohort as perceived accuracy, which may "
             "include prior predictions outside the current top 40."
         )
-        self.out_of_sample_label.setVisible(self._has_sample_provenance)
+        self.out_of_sample_label.setVisible(self._has_sample_provenance and not self._blind)
         layout.addWidget(self.out_of_sample_label)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -209,15 +218,15 @@ class RateAccuracyDialog(QDialog):
 
     def _display_name(self, entry: Mapping[str, Any]) -> str:
         details = self._chart_details.get(entry["chart_uid"], {})
-        name = chart_name_with_trait_sample_markers(
-            details.get("name") or entry["name"] or "Unavailable chart", self._trait_profile, entry["chart_uid"],
-        )
+        name = details.get("name") or entry["name"] or "Unavailable chart"
+        if not self._blind:
+            name = chart_name_with_trait_sample_markers(name, self._trait_profile, entry["chart_uid"])
         parts = []
         if details.get("alias"):
             parts.append(f"alias: {details['alias']}")
         if details.get("from_whence"):
             parts.append(f"from: {details['from_whence']}")
-        if details.get("tags"):
+        if not self._blind and details.get("tags"):
             parts.append(f"tags: {', '.join(details['tags'])}")
         return f"{name} ({'; '.join(parts)})" if parts else name
 
@@ -262,7 +271,7 @@ class RateAccuracyDialog(QDialog):
         if insufficient:
             self.average_label.setText(self.average_label.text() + f" · {insufficient} insufficient info")
 
-        if not self._has_sample_provenance:
+        if not self._has_sample_provenance or self._blind:
             return
         blind_average, blind_count, eligible_count = accuracy_rating_summary(
             self._entries, excluded_chart_uids=self._source_sample_uids,
@@ -283,7 +292,8 @@ class RateAccuracyDialog(QDialog):
     @Slot(float)
     def _progress(self, percent: float) -> None:
         if self._pending_result is None:
-            phase = "Preparing the ranked chart list" if percent >= 95 else "Checking current top 40 predictions"
+            phase = ("Preparing assessment cohort" if self._assessment_mode != "legacy" else
+                     "Preparing the ranked chart list" if percent >= 95 else "Checking current top 40 predictions")
             self.status_label.setText(f"{phase}… {percent:.0f}%")
 
     @Slot(object, object)
@@ -298,7 +308,7 @@ class RateAccuracyDialog(QDialog):
         self._refresh_chart_details(details)
         for entry in self._entries:
             uid = entry["chart_uid"]
-            stale = uid not in current_uids
+            stale = self._assessment_mode == "legacy" and uid not in current_uids
             label = self._labels[uid]
             font = label.font()
             font.setItalic(stale)
@@ -309,8 +319,11 @@ class RateAccuracyDialog(QDialog):
                 label.setToolTip("Prior prediction — no longer in the current top 40 above DB norm")
         self._ready = True
         self.status_label.setText(
+            f"{len(self._entries)} assessment charts. Blank ratings are excluded from the average."
+            if self._entries and self._assessment_mode != "legacy" else
             f"{len(self._entries)} saved predictions. Blank ratings are excluded from the average."
-            if self._entries else "No charts currently score above DB norm for this trait."
+            if self._entries else "No eligible assessment charts." if self._assessment_mode != "legacy"
+            else "No charts currently score above DB norm for this trait."
         )
 
     @Slot(str)
